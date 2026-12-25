@@ -722,6 +722,13 @@ await run('집·잠자기', async () => {
   });
   check('침낭 힌트(아침) = 낮잠 자기', bed.hint === '낮잠 자기', bed);
   await ev(() => { G.state.player.energy = 30; });
+  // 섬에 켜진 모닥불과 훈제 중인 훈제소가 있다 치고(SPEC 11: 낮잠 동안 불은 1/4 속도, 훈제는 그대로 진행)
+  await ev(() => {
+    const isl = G.state.placed.island;
+    window.NAPF = { id: 'campfire', tx: 2, ty: 2, fuel: 400 };
+    window.NAPS = { id: 'smokehouse', tx: 4, ty: 2, slots: [{ in: 'meat_raw', out: 'meat_raw', left: 150, total: 180 }] };
+    isl.push(NAPF, NAPS);
+  });
   const n0 = await ev(() => T.snap());
   await ev(() => { T.tap('act'); });
   await page.waitForTimeout(150);
@@ -732,6 +739,14 @@ await run('집·잠자기', async () => {
   await waitFor((m) => G.state.time.minutes >= m + 119, 6000, n0.min); await settle();
   const n1 = await ev(() => T.snap());
   check('낮잠: 2시간 경과, 기력 +40, 날짜 그대로', Math.abs(n1.min - n0.min - 120) < 3 && Math.abs(n1.energy - 70) < 1 && n1.day === n0.day, { min: [n0.min, n1.min], energy: n1.energy });
+  const napFx = await ev(() => {
+    const isl = G.state.placed.island;
+    const r = { fuel: NAPF.fuel, left: NAPS.slots[0].left };
+    for (const o of [NAPF, NAPS]) { const i = isl.indexOf(o); if (i >= 0) isl.splice(i, 1); }
+    return r;
+  });
+  check('낮잠 동안 불은 1/4 속도로 탐(400 → 약 370, G.time.nap)', napFx.fuel <= 371 && napFx.fuel >= 352, napFx);
+  check('낮잠 동안 훈제는 2시간만큼 진행(150 → 약 30)', napFx.left <= 30.5 && napFx.left >= 12, napFx);
 
   // 밤에 잠자기
   await ev(() => { G.debug.game.setTime(21); G.state.player.energy = 40; });
@@ -939,7 +954,24 @@ await run('불과 장작', async () => {
     G.bus.on('ui:open', (x) => T.opened.push(x));
     return { placed: !!fire, fuel: fire && fire.fuel, hint: T.hint(), lit: fire && G.fire.isLit(fire) };
   });
-  check('놓은 모닥불은 8시간 켜진 상태, 힌트 = 요리하기', setup.placed && setup.fuel === 480 && setup.lit && setup.hint === '요리하기', setup);
+  check('놓은 모닥불은 12시간(720분) 켜진 상태, 힌트 = 요리하기', setup.placed && setup.fuel === 720 && setup.lit && setup.hint === '요리하기', setup);
+
+  // 거뒀다 다시 놓아도 연료는 그대로(fuelBank)
+  const bank = await ev(() => {
+    const tx = FIRE.tx, ty = FIRE.ty;
+    FIRE.fuel = 200;
+    G.world.unplace(FIRE);
+    const banked = ((G.state.fuelBank || {}).campfire || []).slice();
+    const again = G.world.place('campfire', tx, ty);
+    window.FIRE = again;
+    const r = { banked, fuel: again && again.fuel, left: ((G.state.fuelBank || {}).campfire || []).length, hint: T.hint() };
+    // 두 번째로 놓는 새 모닥불(보관한 것이 없음)은 다시 12시간
+    const f2 = G.world.place('campfire', SPOT.tx + 3, SPOT.ty);
+    r.fresh = f2 && f2.fuel;
+    if (f2) { G.world.unplace(f2); G.state.fuelBank.campfire = []; }
+    return r;
+  });
+  check('거뒀다 다시 놓으면 남은 연료 그대로(200분, 보관함 비워짐) · 새 모닥불은 720', bank.banked.length === 1 && bank.banked[0] === 200 && bank.fuel === 200 && bank.left === 0 && bank.fresh === 720 && bank.hint === '요리하기', bank);
 
   // 꺼진 불 + 땔감 없음
   const none = await ev(() => {
@@ -975,6 +1007,29 @@ await run('불과 장작', async () => {
   });
   check('켜진 불 → G.target = 불, ui:open cook', cook.opened.length === 1 && cook.opened[0] === 'cook' && cook.target && (cook.mode === 'panel' || !(await ev(() => !!G.ui))), cook);
   await ev(() => { if (G.debug.ui && G.debug.ui.close) G.debug.ui.close(); if (G.mode !== 'play') G.setMode('play'); G.input.clear(); });
+
+  // 불이 약해지면(1시간 아래) 알림 — 30초 안에는 한 번만
+  const lowF = await ev(() => {
+    const g = G.debug.game;
+    const f2 = G.world.place('campfire', SPOT.tx + 3, SPOT.ty);
+    FIRE.fuel = 61; f2.fuel = 61.5;
+    T.toasts.length = 0;
+    let n = 0; const h = G.bus.on('fire:low', () => n++);
+    g.step(2); // 3분 경과
+    const first = T.toasts.filter((t) => t.includes('약해졌어요'));
+    // 30초 안에 다시 약해져도 알리지 않는다
+    FIRE.fuel = 61; g.step(2);
+    const again = T.toasts.filter((t) => t.includes('약해졌어요')).length;
+    // 30초가 지나면 다시 알린다
+    g.step(30); FIRE.fuel = 61; g.step(2);
+    const later = T.toasts.filter((t) => t.includes('약해졌어요')).length;
+    G.bus.off('fire:low', h);
+    const r = { events: n, first, again, later, lit: G.fire.isLit(FIRE), out: T.toasts.filter((t) => t.includes('꺼졌어요')).length };
+    G.world.unplace(f2); G.state.fuelBank.campfire = [];
+    FIRE.fuel = 300;
+    return r;
+  });
+  check('fire:low → 토스트 "모닥불 불이 약해졌어요. 장작을 넣어 주세요." (2건이어도 1번, 30초 안 중복 없음, 그 뒤에는 다시)', lowF.events >= 3 && lowF.first.length === 1 && lowF.first[0] === '모닥불 불이 약해졌어요. 장작을 넣어 주세요.' && lowF.again === 1 && lowF.later === 2 && lowF.lit, lowF);
 
   // 불이 꺼지면 한 번만 알림(여러 개가 같이 꺼져도)
   const out = await ev(() => {
@@ -1039,9 +1094,17 @@ await run('덫·훈제소·유리병', async () => {
     const snare = G.world.place('snare', o.tx + 1, o.ty);
     window.SNARE = snare;
     const hint0 = T.hint();
+    // 텐트에서 먼 덫(8칸 이상)과 가까운 덫: 집 위치를 잠깐 바꿔 가며 확인
+    const home0 = { tx: G.state.home.tx, ty: G.state.home.ty };
+    G.state.home.tx = snare.tx + 20; G.state.home.ty = snare.ty;
     T.toasts.length = 0;
     T.tap('act'); g.step(0.4);
-    const empty = { toasts: T.toasts.slice(), trapStat: G.state.stats.trap | 0 };
+    const empty = { toasts: T.toasts.slice(), trapStat: G.state.stats.trap | 0, far: G.traps.far(snare) };
+    G.state.home.tx = snare.tx + 3; G.state.home.ty = snare.ty;
+    g.step(2.2); T.toasts.length = 0;
+    T.tap('act'); g.step(0.4);
+    const near = { toasts: T.toasts.slice(), far: G.traps.far(snare), trapStat: G.state.stats.trap | 0 };
+    G.state.home.tx = home0.tx; G.state.home.ty = home0.ty;
     // 다음 날 아침 토끼가 걸렸다 치고
     snare.catch = 'rabbit';
     g.step(2.6);
@@ -1051,9 +1114,10 @@ await run('덫·훈제소·유리병', async () => {
     T.tap('act'); g.step(0.5);
     const got = {};
     for (const k in G.state.inv) if ((G.state.inv[k] | 0) !== (inv0[k] | 0)) got[k] = (G.state.inv[k] | 0) - (inv0[k] | 0);
-    return { placed: !!snare, hint0, empty, hint1, frame, got, catch: snare.catch, toasts: T.toasts.slice(), stat: G.state.stats.trap, hint2: T.hint(), sfx: T.sfx.some((e) => e.name === 'trap') };
+    return { placed: !!snare, hint0, empty, near, hint1, frame, got, catch: snare.catch, toasts: T.toasts.slice(), stat: G.state.stats.trap, hint2: T.hint(), sfx: T.sfx.some((e) => e.name === 'trap') };
   });
-  check('빈 덫: 힌트 "덫 살펴보기", 안내 토스트', trap.placed && trap.hint0 === '덫 살펴보기' && trap.empty.toasts.includes('아직 비어 있어요. 내일 아침에 다시 봐요.') && trap.empty.trapStat === 0, trap);
+  check('빈 덫(텐트에서 멂): 힌트 "덫 살펴보기", 안내 토스트', trap.placed && trap.hint0 === '덫 살펴보기' && trap.empty.far && trap.empty.toasts.length === 1 && trap.empty.toasts[0] === '아직 비어 있어요. 내일 아침에 다시 봐요.' && trap.empty.trapStat === 0, trap);
+  check('빈 덫(텐트에서 8칸 안): "텐트와 너무 가까워요. 멀찍이 옮기면 잘 잡혀요."', !trap.near.far && trap.near.toasts.length === 1 && trap.near.toasts[0] === '텐트와 너무 가까워요. 멀찍이 옮기면 잘 잡혀요.' && trap.near.trapStat === 0, trap.near);
   check('잡힌 덫: 힌트 "덫 확인하기", 모습은 프레임 1', trap.hint1 === '덫 확인하기' && trap.frame === 1, [trap.hint1, trap.frame]);
   check('collect → 가방 증가(생고기 1), catch null, stats.trap 1', trap.got.meat_raw === 1 && trap.catch === null && trap.stat === 1 && Object.keys(trap.got).every((k) => trap.got[k] > 0), trap.got);
   check('토스트 "덫에 토끼가 걸렸어요! 생고기 1 …" + trap 효과음, 다시 살펴보기로', trap.toasts.length === 1 && trap.toasts[0].startsWith('덫에 토끼가 걸렸어요! 생고기 1') && trap.sfx && trap.hint2 === '덫 살펴보기', trap.toasts);
@@ -1112,19 +1176,21 @@ await run('덫·훈제소·유리병', async () => {
   const bottle = await ev(() => {
     const g = G.debug.game;
     const n0 = G.world.nodes.filter((n) => n.type === 'bottle').length;
+    const day = G.state.time.day;
+    const want = [1, 2, 3, 5].filter((d) => day >= d).length; // SPEC 11: 1·2·3·5일째 아침에 하나씩 나타난다
     const at = T.near('bottle');
-    if (!at) return { n0, at };
+    if (!at) return { n0, at, day, want };
     const hint = T.hint();
     const inv0 = JSON.stringify(G.state.inv);
     const found = []; const h = G.bus.on('blueprint:found', (b) => found.push(b.id));
     T.toasts.length = 0;
     T.tap('act'); g.step(0.6);
     G.bus.off('blueprint:found', h);
-    return { n0, at, hint, found, count: G.blueprints.count(), gone: !G.world.nodeAt(at.tx, at.ty), left: G.world.nodes.filter((n) => n.type === 'bottle').length,
+    return { n0, at, day, want, hint, found, count: G.blueprints.count(), gone: !G.world.nodeAt(at.tx, at.ty), left: G.world.nodes.filter((n) => n.type === 'bottle').length,
       sameInv: JSON.stringify(G.state.inv) === inv0, toasts: T.toasts.slice(), stat: G.state.stats.blueprint, unlocked: G.craft.unlocked(G.RECIPES.find((r) => r.id === 'hunting_hide')) };
   });
-  check('유리병 4개가 섬에 있고 곁에 설 수 있음, 힌트 "유리병 줍기"', bottle.n0 === 4 && !!bottle.at && bottle.hint === '유리병 줍기', bottle);
-  check('줍기 → 설계도 1개(blueprint:found), 노드 사라짐', bottle.count === 1 && bottle.found.length === 1 && bottle.found[0] === 'hunt' && bottle.gone && bottle.left === 3 && bottle.stat === 1 && bottle.unlocked, bottle);
+  check('유리병이 날짜만큼(1·2·3·5일째에 하나씩) 섬에 있고 곁에 설 수 있음, 힌트 "유리병 줍기"', bottle.n0 >= 1 && bottle.n0 === bottle.want && !!bottle.at && bottle.hint === '유리병 줍기', bottle);
+  check('줍기 → 설계도 1개(blueprint:found), 노드 사라짐', bottle.count === 1 && bottle.found.length === 1 && bottle.found[0] === 'hunt' && bottle.gone && bottle.left === bottle.n0 - 1 && bottle.stat === 1 && bottle.unlocked, bottle);
   check('드롭 지급 없음 · 게임플레이 토스트 없음(UI 배너가 알림)', bottle.sameInv && bottle.toasts.length === 0, bottle.toasts);
 });
 
@@ -1239,6 +1305,7 @@ await run('새 동물·늑대', async () => {
     G.debug.spawn('wolf', -110, 0);
     FIRE.fuel = 0;
     G.state.player.energy = 80;
+    const tip0 = !!(G.state.flags && G.state.flags.wolfTip);
     G.inv.add('wood', 5, true);
     const inv0 = JSON.stringify(G.state.inv), day0 = G.state.time.day;
     T.toasts.length = 0; T.sfx.length = 0;
@@ -1247,7 +1314,9 @@ await run('새 동물·늑대', async () => {
     const w = G.game.animals.find((a) => a.kind === 'wolf');
     const r = { hit, t, energy: G.state.player.energy, sameInv: JSON.stringify(G.state.inv) === inv0, mode: G.mode, day: G.state.time.day === day0, map: G.state.player.map,
       toast: T.toasts.find((x) => x.includes('늑대')), hurt: T.sfx.some((e) => e.name === 'hurt'), bark: T.sfx.some((e) => e.name === 'bark'), petAlert: g.info().pet.alert,
-      wolfState: w && w.state, cd: g.wolfCd() };
+      wolfState: w && w.state, cd: g.wolfCd(), tip0, tipFlag: !!(G.state.flags && G.state.flags.wolfTip),
+      tipAt: T.toasts.indexOf('늑대가 싫다면 설정에서 평화 모드를 켤 수 있어요.') - T.toasts.indexOf('늑대에 깜짝 놀랐어요! 불빛 곁이 안전해요.'),
+      tips: T.toasts.filter((x) => x.includes('평화 모드')).length };
     g.step(9); G.debug.night();
     r.gone = !G.game.animals.some((a) => a.kind === 'wolf');
     r.mode2 = G.mode; r.energy2 = G.state.player.energy;
@@ -1258,27 +1327,35 @@ await run('새 동물·늑대', async () => {
     return r;
   });
   check('불이 꺼지면 다가와 닿음 → 토스트 + hurt 소리', touch.hit && touch.toast === '늑대에 깜짝 놀랐어요! 불빛 곁이 안전해요.' && touch.hurt, touch);
-  check('접촉: 기력만 −15, 인벤토리 불변, mode·날짜·맵 그대로', Math.abs(touch.energy - 65) < 0.5 && touch.sameInv && touch.mode === 'play' && touch.day && touch.map === 'island', touch);
+  check('접촉: 기력만 −10, 인벤토리 불변, mode·날짜·맵 그대로', Math.abs(touch.energy - 70) < 0.5 && touch.sameInv && touch.mode === 'play' && touch.day && touch.map === 'island', touch);
+  check('처음 놀랐을 때만 평화 모드 안내 토스트(늑대 토스트 바로 뒤) + flags.wolfTip', !touch.tip0 && touch.tipFlag && touch.tips === 1 && touch.tipAt === 1, { tip0: touch.tip0, flag: touch.tipFlag, tips: touch.tips, at: touch.tipAt });
   check('반려동물이 짖고, 늑대는 달아나 사라짐', touch.bark && touch.petAlert === 'bang' && touch.wolfState === 'leave' && touch.gone && touch.mode2 === 'play', touch);
   check('재등장은 90초 이상 뒤(대기 중에는 안 나옴)', touch.cd >= 90 && !touch.respawn, { cd: touch.cd, respawn: touch.respawn });
 
-  // 기력이 바닥이어도 쓰러지지 않는다
+  // 늑대로는 기력이 20 아래로 내려가지 않는다(20 이하면 그대로) · 평화 모드 안내는 두 번 다시 안 뜬다
   const low = await ev(() => {
     const g = G.debug.game;
-    G.state.player.energy = 6; G.state.player.hunger = 80;
     const day0 = G.state.time.day;
-    T.toasts.length = 0;
-    G.debug.spawn('wolf', 26, 0);
-    // (늑대는 발견하면 1~2초 노려보다가 다가온다)
-    for (let i = 0; i < 60 && !T.toasts.some((x) => x.includes('늑대')); i++) { g.step(0.1); G.debug.night(); }
-    const e = G.state.player.energy;
-    g.step(2);
-    const r = { hit: T.toasts.some((x) => x.includes('늑대')), e, mode: G.mode, day: G.state.time.day === day0, map: G.state.player.map, collapsed: T.toasts.some((x) => x.includes('잠들었')) };
+    const one = (energy) => {
+      g.clearAnimals();
+      G.state.player.energy = energy; G.state.player.hunger = 80;
+      T.toasts.length = 0;
+      G.debug.spawn('wolf', 26, 0);
+      // (늑대는 발견하면 1~2초 노려보다가 다가온다)
+      for (let i = 0; i < 60 && !T.toasts.some((x) => x.includes('늑대에')); i++) { g.step(0.1); G.debug.night(); }
+      const e = G.state.player.energy;
+      const w = G.game.animals.find((a) => a.kind === 'wolf');
+      g.step(2);
+      return { hit: T.toasts.some((x) => x.includes('늑대에')), e, left: !!w && w.state === 'leave', tips: T.toasts.filter((x) => x.includes('평화 모드')).length, mode: G.mode, day: G.state.time.day === day0, map: G.state.player.map, collapsed: T.toasts.some((x) => x.includes('잠들었')) };
+    };
+    const r = { e6: one(6), e20: one(20), e24: one(24) };
     G.state.player.energy = 90;
     g.clearAnimals();
     return r;
   });
-  check('기력 6에서 닿아도 0 미만·기절 없음(1 남김)', low.hit && low.e >= 0.9 && low.e <= 1.01 && low.mode === 'play' && low.day && low.map === 'island' && !low.collapsed, low);
+  const calm = (r, e) => r.hit && r.left && Math.abs(r.e - e) < 0.6 && r.mode === 'play' && r.day && r.map === 'island' && !r.collapsed;
+  check('기력 6 · 20에서 닿으면 놀라기만(토스트·도주) 하고 기력 그대로, 기절 없음', calm(low.e6, 6) && calm(low.e20, 20), low);
+  check('기력 24에서는 20까지만 내려감(20 아래로는 안 깎임), 평화 모드 안내는 다시 안 뜸', low.e24.hit && Math.abs(low.e24.e - 20) < 0.6 && low.e6.tips + low.e20.tips + low.e24.tips === 0, low.e24);
 
   // 숲 안에서는 멀리서도 찾아오고, 숲에서 먼 곳에서는 찾아 나서지 않는다
   const range = await ev(() => {
@@ -1374,6 +1451,44 @@ await run('새 동물·늑대', async () => {
     return r;
   });
   check('화살 3대 → 가죽 2를 남기고 달아나 사라짐(쓰러지지 않음)', hunt.shots >= 3 && hunt.state === 'leave' && hunt.hide === 2 && hunt.hunt === 1 && hunt.gone && hunt.cd >= 120, hunt);
+
+  // 밤 늑대의 눈빛: 눈 픽셀 자리에 노란 점 1개(G.world.pushGlint), 깜빡일 때는 없음
+  const eye = await ev(() => {
+    const g = G.debug.game;
+    if (typeof G.world.pushGlint !== 'function') return null;
+    g.clearAnimals(); G.debug.night();
+    const calls = []; const orig = G.world.pushGlint;
+    G.world.pushGlint = (x, y, c) => { calls.push([x, y, c]); };
+    const shot = () => { calls.length = 0; G.game.draw(() => {}); return calls.slice(); };
+    const none = shot().length;
+    G.debug.spawn('wolf', 150, 0);
+    const w = G.game.animals.find((a) => a.kind === 'wolf');
+    w.blinkOn = 0; w.blinkT = 9; w.hop = 0;
+    const wx0 = Math.round(w.x), wy0 = Math.round(w.y);
+    w.face = 1; const r = shot();
+    w.face = -1; const l = shot();
+    w.blinkOn = 0.1; const blink = shot().length;
+    // 3~5초에 한 번 0.15초쯤 꺼진다: 12초 동안 꺼진 프레임 비율
+    w.blinkOn = 0; w.blinkT = 3;
+    let off = 0, n = 0, blinks = 0, was = false;
+    for (let i = 0; i < 720; i++) { g.step(1 / 60); G.debug.night(); const ww = G.game.animals.find((a) => a.kind === 'wolf'); if (!ww) break; n++; const o = shot().length === 0; if (o) off++; if (o && !was) blinks++; was = o; }
+    G.world.pushGlint = orig;
+    const spr = G.sprites.get('wolf_side');
+    const out = { none, r, l, blink, wx: wx0, wy: wy0, off, n, blinks, color: G.PAL.lyellow, eyeR: null, eyeL: null };
+    // 스프라이트의 실제 눈 픽셀(glow 색)과 같은 자리인지: 프레임 0의 (18,4)
+    const px = spr.canvas.getContext('2d').getImageData(18, 4, 1, 1).data;
+    out.eyePx = [px[0], px[1], px[2], px[3]];
+    out.ax = spr.ax; out.ay = spr.ay; out.fw = spr.fw;
+    g.clearAnimals();
+    return out;
+  });
+  if (eye) {
+    const glow = [parseInt(await ev(() => G.PAL.glow.slice(1, 3)), 16), parseInt(await ev(() => G.PAL.glow.slice(3, 5)), 16), parseInt(await ev(() => G.PAL.glow.slice(5, 7)), 16)];
+    check('늑대가 없으면 눈빛 없음 · 있으면 프레임마다 노란 점 1개', eye.none === 0 && eye.r.length === 1 && eye.l.length === 1 && eye.r[0][2] === eye.color, { none: eye.none, r: eye.r, l: eye.l });
+    check('눈빛 위치 = 스프라이트 눈 픽셀(오른쪽 x+6, 왼쪽 x−7, y−12; 반전 고려)', eye.r[0][0] === eye.wx + 6 && eye.r[0][1] === eye.wy - 12 && eye.l[0][0] === eye.wx - 7 && eye.l[0][1] === eye.wy - 12
+      && eye.fw === 24 && eye.ax === 12 && eye.ay === 16 && eye.eyePx[3] === 255 && Math.abs(eye.eyePx[0] - glow[0]) < 3 && Math.abs(eye.eyePx[1] - glow[1]) < 3 && Math.abs(eye.eyePx[2] - glow[2]) < 3, eye);
+    check('가끔 깜빡임(12초에 2~4번, 꺼진 프레임 1~8%)', eye.blink === 0 && eye.blinks >= 2 && eye.blinks <= 4 && eye.off / eye.n > 0.01 && eye.off / eye.n < 0.08, { blinks: eye.blinks, off: eye.off, n: eye.n });
+  } else console.log('  (참고) G.world.pushGlint 가 없어 늑대 눈빛 확인은 건너뜀');
 
   // 새벽이면 걸어 나가 사라진다 · 숨은 플레이어는 못 찾는다(은신처 검사에서) · 집에 들어가면 떠난다
   const dawn = await ev(() => {

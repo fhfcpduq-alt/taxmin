@@ -232,3 +232,11 @@ render: G.world.render(ctx);  G.game.renderOverlay(ctx);  G.ui.renderOverlay(ctx
 ### 10.6 UI
 - 훈제 패널('smoke'), 요리 패널의 불 상태·장작 넣기, 설계도 발견 배너, 수첩에 설계도 진행(4칸)과 물고기 도감 16종, 설정에 "평화 모드(늑대가 나오지 않아요)" 토글(`G.state.settings.peace`), 제작 목록에서 설계도 잠금 표시.
 - 효과음 이름 추가: `fuel`(장작 넣기), `howl`(늑대 울음, 멀리서 작게), `quack`, `trap`.
+
+## 11. 2차 검수 이후 추가 계약
+- 불: 처음 놓을 때 12시간(`G.fire.START`). 거둬들이면 남은 연료를 `state.fuelBank[id]`에 보관했다가 다시 놓을 때 돌려준다(core). 돌 화덕은 절반 속도. 남은 시간이 1시간 아래로 내려가는 순간 `fire:low {obj,map}`.
+- 낮잠: 게임플레이는 `t.minutes` 를 직접 바꾸지 말고 `G.time.nap(120)` 을 부른다(불 1/4 속도, 훈제 진행 포함).
+- 덫: `G.traps.far(obj)` — 텐트에서 8칸 이상인가. 가까우면 빈 덫 안내에서 알려 준다.
+- 유리병: 4개가 한꺼번에 놓이지 않고 **1·2·3·5일째 아침**에 하나씩 나타난다(문에서 가까운 자리부터). 새로 나타날 때 월드가 `bottle:arrived {tx,ty}` 를 보내고 main이 토스트를 띄운다. 옛 저장은 지난 날짜만큼 한꺼번에 나타난다.
+- 반짝임 점: `G.world.pushGlint(x, y, color)` — 월드 좌표의 1px 점을 **어둠을 입힌 뒤에** 그린다(그 프레임만). 게임플레이가 밤의 늑대 눈빛에 쓴다.
+- `state.flags` : 한 번만 보여 주는 안내 표시(예: `flags.wolfTip`).

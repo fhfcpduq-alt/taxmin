@@ -25,6 +25,7 @@
     if (ds) Object.assign(G.state.settings, ds);
     call(G.world, 'init', G.state);
     call(G.game, 'init', G.state);
+    if (G.refreshBottleHint) G.refreshBottleHint();
     if (G.audio && G.state.settings) call(G.audio, 'setVolume', G.state.settings.sfx, G.state.settings.music);
     G.setMode('play');
     G.bus.emit('game:started', { isNew: !!isNew });
@@ -138,6 +139,41 @@
     }
     G.audio.setScene({ night: G.time.darkness(), rain: G.state.time.weather === 'rain', fire, water, indoors, title });
   }
+
+  // 밤사이 유리병이 떠밀려 오면 아침에 알려 준다 (월드가 `bottle:arrived` 를 보냄)
+  // 방향 단서: 텐트 문에서 본 8방위. 수첩의 유리병 목표 설명도 지금 놓여 있는 병 쪽으로 바꿔 준다.
+  function bottleDir(b) {
+    const d = G.world && G.world.homeDoor ? G.world.homeDoor() : null;
+    if (!d || !b) return '';
+    const dx = b.tx - d.tx, dy = b.ty - d.ty;
+    const ns = dy < -Math.abs(dx) * 0.4 ? '북' : dy > Math.abs(dx) * 0.4 ? '남' : '';
+    const ew = dx < -Math.abs(dy) * 0.4 ? '서' : dx > Math.abs(dy) * 0.4 ? '동' : '';
+    return (ns + ew) + '쪽';
+  }
+  const BOTTLE_DESC = {};
+  function refreshBottleHint() {
+    try {
+      const list = G.debug && G.debug.world && G.debug.world.bottles ? G.debug.world.bottles() : [];
+      const d = G.world.homeDoor();
+      let best = null, bd = 1e9;
+      for (const b of list) { const k = Math.hypot(b.tx - d.tx, b.ty - d.ty); if (k < bd) { bd = k; best = b; } }
+      for (const q of G.QUESTS) {
+        if (!q.goal || q.goal.type !== 'blueprint') continue;
+        if (!(q.id in BOTTLE_DESC)) BOTTLE_DESC[q.id] = q.desc;
+        q.desc = best ? '텐트에서 ' + bottleDir(best) + ' 섬 끝자락에 유리병이 반짝여요.' : (G.blueprints.count() >= 4 ? BOTTLE_DESC[q.id] : '다음 유리병은 며칠 뒤 아침에 떠밀려 와요.');
+      }
+    } catch (e) { /* 단서 없이 진행 */ }
+  }
+  let lastBottleToast = -1e9;
+  G.bus.on('bottle:arrived', (b) => {
+    refreshBottleHint();
+    if (G.mode === 'title' || performance.now() - lastBottleToast < 1500) return;
+    lastBottleToast = performance.now();
+    G.toast('밤사이 유리병이 떠밀려 왔어요. 텐트에서 ' + bottleDir(b) + ' 섬 끝자락을 살펴봐요.');
+  });
+  G.bus.on('blueprint:found', () => setTimeout(refreshBottleHint, 0));
+  G.bus.on('day:new', () => setTimeout(refreshBottleHint, 0));
+  G.refreshBottleHint = refreshBottleHint;
 
   /* ───────── 클라우드 저장 ─────────
    * 로그인한 사람마다 자기만 볼 수 있는 저장 칸(data/users/<id>/save)에 진행 상황을 올려 둔다.

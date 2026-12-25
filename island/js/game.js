@@ -30,7 +30,8 @@
   const WOLF_LAMP = 4 * TILE;    // 손 랜턴을 든 플레이어에게는 이만큼
   const WOLF_TOUCH = 20;         // 이 거리 안에 닿으면 깜짝 놀람
   const WOLF_ALERT = 10 * TILE;  // 반려동물이 늑대를 알아채는 거리
-  const WOLF_SCARE = 15;         // 놀랐을 때 줄어드는 기력
+  const WOLF_SCARE = 10;         // 놀랐을 때 줄어드는 기력
+  const WOLF_SPARE = 20;         // 늑대 때문에 기력이 이 값 아래로 내려가지는 않는다(이미 이 값 이하면 그대로)
   const TRACK_GAP = 14, TRACK_LIFE = 25, TRACK_MAX = 80;
   const TRACK_FRAME = { rabbit: 0, wolf: 0, deer: 1, boar: 1 }; // 0 발바닥 / 1 발굽
   const HIDE_NEAR = 2 * TILE, HIDE_FAR = 5 * TILE; // 숨어 있으면 동물이 이 고리 안으로 다가온다
@@ -597,7 +598,13 @@
   function checkTrap(obj) {
     const c = furnCenter(obj);
     facePoint(c.x, c.y);
-    if (!obj.catch) { toastOnce('trapempty', '아직 비어 있어요. 내일 아침에 다시 봐요.', 2); return; }
+    if (!obj.catch) {
+      // 텐트에서 너무 가까우면 잘 안 잡힌다는 것을 알려 준다
+      const near = G.traps && typeof G.traps.far === 'function' && !G.traps.far(obj);
+      if (near) toastOnce('trapnear', '텐트와 너무 가까워요. 멀찍이 옮기면 잘 잡혀요.', 2);
+      else toastOnce('trapempty', '아직 비어 있어요. 내일 아침에 다시 봐요.', 2);
+      return;
+    }
     const a = G.ANIMALS[obj.catch];
     const name = a ? a.name : '작은 동물';
     const got = G.traps.collect(obj) || [];
@@ -888,8 +895,9 @@
   function doNap() {
     G.sfx('sleep');
     fade('쿨쿨…', () => {
-      const t = G.state.time;
-      t.minutes = Math.min(t.minutes + 120, 1439);
+      // 시간은 core가 넘긴다(자는 동안 불은 천천히 타고 훈제는 그대로 진행)
+      if (G.time && typeof G.time.nap === 'function') G.time.nap(120);
+      else { const t = G.state.time; t.minutes = Math.min(t.minutes + 120, 1439); }
       addEnergy(40);
       warnedTired = false;
       G.stat('nap');
@@ -1183,6 +1191,7 @@
       a.side = Math.random() < 0.5 ? -1 : 1; a.paceT = U.rand(2, 4); a.pause = 0;
       a.howlT = U.rand(1.5, 4); a.mv = false; a.fast = false; a.gone = false;
       a.detour = 0; a.detAng = 0; a.rest = 0; a.sniff = 0; a.free = false;
+      a.blinkT = U.rand(3, 5); a.blinkOn = 0; // 눈 깜빡임
       a.bored = 0; a.boredAt = U.rand(12, 20); a.ignore = 0; // 불빛 경계에서 한참 서성이면 한동안 숲으로 돌아간다
     }
     animals.push(a);
@@ -1468,9 +1477,12 @@
   }
   function wolfScare(a) {
     const p = G.state.player;
-    // 기력만 조금 준다. 0이 되어 쓰러지는 일은 없게 1은 남긴다
-    p.energy = Math.max(Math.min(p.energy, 1), p.energy - WOLF_SCARE);
+    // 기력만 조금 준다. 20 아래로는 내려가지 않고, 이미 20 이하면 놀라기만 하고 기력은 그대로다
+    if (p.energy > WOLF_SPARE) p.energy = Math.max(WOLF_SPARE, p.energy - WOLF_SCARE);
     G.toast('늑대에 깜짝 놀랐어요! 불빛 곁이 안전해요.');
+    // 처음 놀랐을 때 한 번만: 평화 모드 안내
+    const flags = G.state.flags || (G.state.flags = {});
+    if (!flags.wolfTip) { flags.wolfTip = true; G.toast('늑대가 싫다면 설정에서 평화 모드를 켤 수 있어요.'); }
     G.sfx('hurt');
     wx.shake(3);
     floatIcon('fx_bang', P.x, P.y - 30, 0);
@@ -1491,6 +1503,9 @@
     const px = P.x, py = P.y - R_PLAYER;
     const dp = U.dist(a.x, a.y, px, py);
     a.mv = false;
+    // 눈 깜빡임: 3~5초에 한 번 0.15초 동안 눈빛이 꺼진다
+    if (a.blinkOn > 0) a.blinkOn -= dt;
+    else { a.blinkT -= dt; if (a.blinkT <= 0) { a.blinkT = U.rand(3, 5); a.blinkOn = 0.15; } }
 
     // 떠나는 중: 화면 밖으로 나가면 사라진다
     if (a.state === 'leave') {
@@ -2051,6 +2066,21 @@
     }
   }
 
+  /** 밤 늑대의 눈빛: 어둠을 입힌 뒤에 찍히는 1px 노란 점(월드가 그린다). 3~5초에 한 번 0.15초 깜빡인다 */
+  const WOLF_EYE = { col: 18, row: 4 }; // wolf_side / wolf_idle 의 눈 픽셀(오른쪽을 볼 때)
+  function wolfGlints() {
+    if (!hasW('pushGlint')) return;
+    const spr = S.get && S.get('wolf_side');
+    const fw = spr ? spr.fw : 24, ax = spr && spr.ax != null ? spr.ax : 12, ay = spr && spr.ay != null ? spr.ay : 16;
+    for (const a of animals) {
+      if (!a.def.hostile || a.blinkOn > 0) continue;
+      const hop = a.hop > 0 ? -Math.round(Math.sin((a.hop / 0.25) * Math.PI) * 3) : 0;
+      const x = Math.round(a.x), y = Math.round(a.y + hop);
+      const ex = a.face < 0 ? x + fw - ax - WOLF_EYE.col - 1 : x - ax + WOLF_EYE.col;
+      G.world.pushGlint(ex, y - ay + WOLF_EYE.row, G.PAL.lyellow);
+    }
+  }
+
   /** 발자국: 땅 위, 다른 모든 것 아래. 오래될수록 흐려진다 */
   function drawTracks(ctx) {
     const cam = wx.cam();
@@ -2081,6 +2111,7 @@
     if (onIsland()) {
       if (tracks.length) push(-1e9, drawTracks);
       for (const a of animals) push(a.y, (ctx) => drawAnimal(ctx, a));
+      wolfGlints();
       for (const ar of arrows) push(ar.y + 4, (ctx) => drawRot(ctx, 'arrow', ar.x, ar.y - 8, ar.ang, false));
     }
 
@@ -2177,6 +2208,12 @@
     if (!ready || !e || !e.obj || e.map !== wx.cur()) return;
     const name = (G.FURN[e.obj.id] || {}).name || '모닥불';
     toastOnce('fireout', name + josa(name, '이', '가') + ' 꺼졌어요. 장작을 넣어 주세요.', 6);
+  });
+  // 불이 약해졌어요(남은 시간 1시간 아래): 그 맵에 있을 때만, 30초 안에는 다시 알리지 않는다
+  G.bus.on('fire:low', (e) => {
+    if (!ready || !e || !e.obj || e.map !== wx.cur()) return;
+    const name = (G.FURN[e.obj.id] || {}).name || '모닥불';
+    toastOnce('firelow', name + ' 불이 약해졌어요. 장작을 넣어 주세요.', 30);
   });
   G.bus.on('smoke:done', () => { if (ready) toastOnce('smokedone', '훈제가 다 됐어요.', 6); });
   // 숨어 있던 은신처를 거둬 가면 밖으로 나온다

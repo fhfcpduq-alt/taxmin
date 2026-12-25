@@ -186,6 +186,50 @@ for (const [label, opts] of [['데스크톱', null], ['세로 폰', { viewport: 
   await ctx.close();
 }
 
+/* ── 3-2. 패널이 열려 있는 동안 배너는 줄에서 기다린다 ── */
+for (const [label, opts] of [['데스크톱', null], ['세로 폰', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true }], ['가로 폰', { viewport: { width: 780, height: 360 }, hasTouch: true, isMobile: true }]]) {
+  console.log('패널 중 배너 붙잡기 · ' + label);
+  const { ctx, page } = await open(opts);
+  const CARDS = `[...document.querySelectorAll('.toasts-top .toast.qdone, .toasts-top .toast.fishcard')].map(e => (e.querySelector('.qd-t, .fc-name')||{}).textContent)`;
+  await page.evaluate(`G.debug.start(); G.debug.ui.open('bag'); 1`);
+  await page.waitForTimeout(250);
+  await page.evaluate(`G.bus.emit('quest:done', G.QUESTS[2]); G.bus.emit('blueprint:found', G.BLUEPRINTS[0]); G.bus.emit('fish:caught', {id:'eel', size:55, isNew:true}); 1`);
+  let maxOpen = 0;
+  for (let i = 0; i < 12; i++) { maxOpen = Math.max(maxOpen, (await page.evaluate(CARDS)).length); await page.waitForTimeout(100); }
+  ok('패널 열린 채 3개 emit → 보이는 배너 0', maxOpen === 0, maxOpen);
+  ok('3개가 줄에서 기다림', await page.evaluate(`JSON.stringify(G.debug.ui.banners())`) === '{"shown":0,"queued":3}', await page.evaluate(`G.debug.ui.banners()`));
+  // 다른 패널로 옮겨도 계속 기다린다
+  await page.evaluate(`G.debug.ui.open('journal'); 1`);
+  await page.waitForTimeout(500);
+  ok('패널을 옮겨도 계속 기다림', (await page.evaluate(CARDS)).length === 0 && await page.evaluate(`G.debug.ui.banners().queued`) === 3);
+  // 한 줄 알림은 패널 중에도 바로 뜬다
+  await page.evaluate(`G.debug.ui.toast('가방이 가득 찼어요'); 1`);
+  await page.waitForTimeout(150);
+  ok('한 줄 알림은 패널 중에도 뜸', await page.evaluate(`[...document.querySelectorAll('.toasts-top .toast.msg')].some(e => e.textContent.includes('가방이 가득 찼어요'))`));
+  await page.evaluate(`G.debug.ui.close(); 1`);
+  let max = 0; const seen = [];
+  for (let i = 0; i < 150; i++) {
+    const r = await page.evaluate(CARDS);
+    max = Math.max(max, r.length);
+    for (const t of r) if (seen[seen.length - 1] !== t) seen.push(t);
+    if (i > 10 && r.length === 0) break;
+    await page.waitForTimeout(100);
+  }
+  ok('패널을 닫으면 1개씩', max === 1, max);
+  ok('닫은 뒤 3개가 차례로 모두 뜸', seen.join('>') === '모닥불 피우기>사냥꾼의 쪽지>뱀장어', seen);
+  // 떠 있던 배너는 패널을 열면 거뒀다가 닫으면 다시 보여 준다
+  await page.evaluate(`G.bus.emit('quest:done', G.QUESTS[2]); 1`);
+  await page.waitForTimeout(400);
+  ok('패널 밖에서는 바로 뜸', (await page.evaluate(CARDS)).length === 1);
+  await page.evaluate(`G.debug.ui.open('bag'); 1`);
+  await page.waitForTimeout(200);
+  ok('패널을 열면 떠 있던 배너를 거둠', (await page.evaluate(CARDS)).length === 0 && await page.evaluate(`G.debug.ui.banners().queued`) === 1, await page.evaluate(`G.debug.ui.banners()`));
+  await page.evaluate(`G.debug.ui.close(); 1`);
+  await page.waitForTimeout(700);
+  ok('닫으면 다시 뜸', (await page.evaluate(CARDS)).join() === '모닥불 피우기', await page.evaluate(CARDS));
+  await ctx.close();
+}
+
 /* ── 4. 수첩 · 제작 ── */
 {
   console.log('수첩 · 제작 목록');
@@ -234,6 +278,7 @@ for (const [label, opts] of [['데스크톱', null], ['세로 폰', { viewport: 
   let s = await page.evaluate(`({st:G.state.settings.peace, rd:G.readSettings(), aria:document.querySelector('.set-toggle').getAttribute('aria-checked'), raw:localStorage.getItem(G.SETTINGS_KEY)})`);
   ok('토글 → G.state.settings.peace true', s.st === true && s.aria === 'true', s);
   ok('G.readSettings().peace 유지 + 음량 그대로', s.rd && s.rd.peace === true && s.rd.sfx === 0.8 && s.rd.music === 0.6, s);
+  ok('ui 래퍼 없이 core 가 peace 를 저장', JSON.parse(s.raw).peace === true && await page.evaluate(`!(String(G.readSettings) + String(G.writeSettings)).includes('.apply(')`), s.raw);
   await page.evaluate(`G.save(); 1`);
   // 새로 열어도(같은 브라우저) 유지: 타이틀 임시 상태·이어하기·새 게임
   const p2 = await ctx.newPage();
@@ -278,20 +323,67 @@ for (const [label, opts] of [['데스크톱', null], ['세로 폰', { viewport: 
 }
 
 /* ── 6. 숨는 중 안내 ── */
-{
-  console.log('숨는 중 안내');
-  const { ctx, page } = await open();
-  await page.evaluate(`G.debug.start(); window.H=${PLACE('hunting_hide')}; 1`);
+const SIZES = [['1280x720', null], ['390x780', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true }], ['780x360', { viewport: { width: 780, height: 360 }, hasTouch: true, isMobile: true }], ['360x640', { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true }]];
+const HIT = `(() => { const R = (e) => e.getBoundingClientRect(); const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const bars = [document.querySelector('.hud-hide'), document.querySelector('.hud-hint')].filter(e => e && !e.hidden).map(R);
+  const ts = [...document.querySelectorAll('.toasts-side .toast')].map(R);
+  const h = R(document.querySelector('.hud-hide'));
+  return { toasts: ts.length, overlap: ts.some(t => bars.some(b => hit(t, b))), inView: h.left >= 0 && h.right <= innerWidth && h.height < 40 }; })()`;
+for (const [label, opts] of SIZES) {
+  console.log('숨는 중 안내 · ' + label);
+  const touch = !!opts;
+  const { ctx, page } = await open(opts);
+  await page.evaluate(`G.debug.start(); window.H=${PLACE('hunting_hide')}; G.inv.remove('bow', G.inv.count('bow')); 1`);
   await page.waitForTimeout(200);
-  ok('평소에는 숨김', await page.evaluate(`document.querySelector('.hud-hide').hidden`));
+  ok('평소에는 숨김', await page.evaluate(`document.querySelector('.hud-hide').hidden && !document.querySelector('.ui').classList.contains('hiding')`));
   const can = await page.evaluate(`G.game.hiddenIn = H; !!G.game.hiddenIn`);
   await page.waitForTimeout(200);
   if (can) {
-    ok('숨으면 안내가 뜸', await page.evaluate(`!document.querySelector('.hud-hide').hidden && document.querySelector('.hud-hide').textContent==='숨는 중움직이면 나와요'`), await page.evaluate(`document.querySelector('.hud-hide').textContent`));
+    const TX = `document.querySelector('.hud-hide').innerText.replace(/\\s+/g,' ').trim()`;
+    ok('활이 없으면 흐린 "활이 없어요"', await page.evaluate(`!document.querySelector('.hud-hide').hidden && !document.querySelector('.hh-no').hidden && document.querySelector('.hh-bow').hidden && +getComputedStyle(document.querySelector('.hh-no')).opacity < 1`) && (await page.evaluate(TX)) === '숨는 중 움직이면 나와요 활이 없어요', await page.evaluate(TX));
+    await page.evaluate(`G.inv.add('bow', 1, true); 1`);
+    await page.waitForTimeout(200);
+    const want = '숨는 중 움직이면 나와요 ' + (touch ? 'B' : 'F') + ' 활쏘기';
+    ok('활이 있으면 "' + (touch ? 'B' : 'F') + ' 활쏘기"', (await page.evaluate(TX)) === want && await page.evaluate(`document.querySelector('.hh-no').hidden`), await page.evaluate(TX));
+    ok('나오기 안내도 함께', await page.evaluate(`!document.querySelector('.hud-hint').hidden && document.querySelector('.hud-hint').textContent.includes('나오기')`), await page.evaluate(`document.querySelector('.hud-hint').textContent`));
+    // 아이템 알림 3개가 떠도 "숨는 중" 막대·행동 안내와 겹치지 않는다
+    await page.evaluate(`G.inv.add('meat_raw', 1); G.inv.add('hide', 2); G.inv.add('wood', 1); 1`);
+    await page.waitForTimeout(350);
+    const r = await page.evaluate(HIT);
+    ok('아이템 알림과 겹치지 않음', r.toasts === 3 && !r.overlap, r);
+    ok('막대가 화면 안에 한 줄로', r.inView, r);
     await page.evaluate(`G.game.hiddenIn = null; 1`);
     await page.waitForTimeout(200);
-    ok('나오면 사라짐', await page.evaluate(`document.querySelector('.hud-hide').hidden`));
+    ok('나오면 사라짐', await page.evaluate(`document.querySelector('.hud-hide').hidden && !document.querySelector('.ui').classList.contains('hiding')`));
   } else console.log('  (게임플레이의 hiddenIn 이 아직 연결되지 않아 건너뜀)');
+  await ctx.close();
+}
+
+/* ── 7. 길어진 설명 문구(장작 더미·덫) ── */
+for (const [label, opts] of [SIZES[3], SIZES[0]]) {
+  console.log('설명 문구 · ' + label);
+  const { ctx, page } = await open(opts);
+  await page.evaluate(`G.debug.start(); G.inv.add('snare',1,true); G.inv.add('firewood_rack',1,true); G.debug.ui.build('snare'); 1`);
+  await page.waitForTimeout(400);
+  const FIT = `(() => { const d = document.querySelector('.b-desc'), b = document.querySelector('.build'); const r = d.getBoundingClientRect(), q = b.getBoundingClientRect();
+    return { text: d.textContent, hidden: d.hidden, fit: d.scrollWidth <= d.clientWidth + 1 && r.left >= q.left && r.right <= q.right + 1 && r.bottom <= q.bottom + 1 && q.right <= innerWidth && q.left >= 0 }; })()`;
+  let r = await page.evaluate(FIT);
+  ok('꾸미기: 덫 설명이 잘리지 않음', !r.hidden && r.text === await page.evaluate(`G.FURN.snare.desc`) && r.fit, r);
+  await page.evaluate(`G.debug.ui.select('firewood_rack'); 1`);
+  await page.waitForTimeout(300);
+  r = await page.evaluate(FIT);
+  ok('꾸미기: 장작 더미 설명이 잘리지 않음', !r.hidden && r.text === await page.evaluate(`G.FURN.firewood_rack.desc`) && r.fit, r);
+  await page.evaluate(`G.debug.ui.select(null); 1`);
+  await page.waitForTimeout(300);
+  ok('고른 것이 없으면 설명 줄 숨김', await page.evaluate(`document.querySelector('.b-desc').hidden`));
+  await page.evaluate(`G.debug.ui.endBuild(); G.debug.ui.open('bag'); 1`);
+  await page.waitForTimeout(300);
+  for (const [id, nm] of [['snare', '덫'], ['firewood_rack', '장작 더미']]) {
+    await page.evaluate(`[...document.querySelectorAll('.panel .slot')].find(x => (x.title || x.getAttribute('aria-label') || '').includes(G.ITEMS.${id}.name)).click(); 1`);
+    await page.waitForTimeout(200);
+    const q = await page.evaluate(`(() => { const d = document.querySelector('.d-desc'), p = document.querySelector('.panel').getBoundingClientRect(), r = d.getBoundingClientRect(); return { text: d.textContent, fit: d.scrollWidth <= d.clientWidth + 1 && r.left >= p.left && r.right <= p.right && r.bottom <= p.bottom }; })()`);
+    ok('가방: ' + nm + ' 설명이 잘리지 않음', q.text === await page.evaluate(`G.FURN.${id}.desc`) && q.fit, q);
+  }
   await ctx.close();
 }
 

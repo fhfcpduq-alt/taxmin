@@ -1,4 +1,4 @@
-// 월드 섹터 2차 자동 검수 (유리병 편지·가구 상태별 모습·빛 목록·spawnPoint nearPond + 1차 월드 회귀)
+// 월드 섹터 2차 자동 검수 (유리병 편지(1·2·3·5일째에 하나씩)·가구 상태별 모습·빛 목록·spawnPoint nearPond + 1차 월드 회귀)
 // 사용: node tools/test_world2.mjs [--seeds]   (--seeds: 다른 시드 여러 개로 유리병 배치 조건도 확인)
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,7 +13,8 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
 const page = await ctx.newPage();
 const errors = [];
-const allowed = (t) => /\[sprites\] 없음/.test(t) || /ERR_TUNNEL_CONNECTION_FAILED|cdn\.jsdelivr/.test(t);
+// (willReadFrequently 경고는 이 검수의 pushGlint 픽셀 읽기 때문에 나는 것 — 게임 코드는 getImageData를 쓰지 않는다)
+const allowed = (t) => /\[sprites\] 없음/.test(t) || /ERR_TUNNEL_CONNECTION_FAILED|cdn\.jsdelivr/.test(t) || /willReadFrequently/.test(t);
 page.on('console', (m) => { if ((m.type() === 'error' || m.type() === 'warning') && !allowed(m.text())) errors.push(`[${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message + ' ' + (e.stack || '').split('\n').slice(0, 3).join(' | ')));
 await page.route('**/cdn.jsdelivr.net/**', (r) => { const f = path.join(root, 'fonts', path.basename(new URL(r.request().url()).pathname)); r.fulfill({ path: f, contentType: 'font/woff2' }).catch(() => r.abort()); });
@@ -59,20 +60,27 @@ async function load() {
         return seen;
       },
       bottleInfo() {
-        const d = H.door(), bs = G.debug.world.bottles(), r = H.reach();
+        const d = H.door(), bs = G.debug.world.bottles(), sites = G.debug.world.bottleSites(), r = H.reach();
         const names = Object.keys(G.T);
         let minPair = 1e9;
-        for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) minPair = Math.min(minPair, Math.hypot(bs[i].tx - bs[j].tx, bs[i].ty - bs[j].ty));
+        for (let i = 0; i < sites.length; i++) for (let j = i + 1; j < sites.length; j++) minPair = Math.min(minPair, Math.hypot(sites[i].tx - sites[j].tx, sites[i].ty - sites[j].ty));
+        const dd = sites.map((b) => Math.hypot(b.tx - d.tx, b.ty - d.ty));
         return {
-          bs, minPair: +minPair.toFixed(2),
-          minDoor: +Math.min(...bs.map((b) => Math.hypot(b.tx - d.tx, b.ty - d.ty))).toFixed(2),
+          bs, sites, minPair: +minPair.toFixed(2),
+          minDoor: +Math.min(...dd).toFixed(2),
+          sorted: dd.every((v, i) => i === 0 || dd[i - 1] <= v),
+          siteReach: sites.map((b) => r.has(b.tx + ',' + b.ty)),
+          siteFree: sites.map((b) => { const n = G.world.nodeAt(b.tx, b.ty); return !n || n.type === 'bottle'; }),
           reach: bs.map((b) => r.has(b.tx + ',' + b.ty)),
           reach2: bs.map((b) => G.debug.world.reachable(b.tx, b.ty)),
-          ground: bs.map((b) => names.find((k) => G.T[k] === G.world.tile(b.tx, b.ty))),
+          ground: sites.map((b) => names.find((k) => G.T[k] === G.world.tile(b.tx, b.ty))),
           nodeOK: bs.map((b) => { const n = G.world.nodeAt(b.tx, b.ty); return !!n && n.type === 'bottle' && G.world.nodes.filter((q) => q.tx === b.tx && q.ty === b.ty).length === 1; }),
           nodeCount: G.world.nodes.filter((n) => n.type === 'bottle').length,
         };
       },
+      /* bottle:arrived 이벤트 기록 */
+      arrived: [],
+      live: () => G.debug.world.bottles().length,
       /* 문 근처에서 가구를 놓을 수 있는 칸 */
       spot(id, ox, oy) {
         const d = H.door();
@@ -99,86 +107,110 @@ async function load() {
       drawn: (name) => [...new Set(H.log.filter((s) => s.split(':')[0] === name))].sort(),
       night() { G.state.time.minutes = 22 * 60; },
     });
+    G.bus.on('bottle:arrived', (e) => H.arrived.push(e));
   });
 }
 
 /* ───────── 유리병 ───────── */
-await load();
-await ev(() => { try { localStorage.clear(); } catch (e) {} });
-await load();
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const clean = async () => { await load(); await ev(() => { try { localStorage.clear(); } catch (e) {} }); await load(); };
+await clean();
 await ev(() => G.debug.start({ petKind: 'dog' }));
 await wait(300);
 
-sec('유리병 편지: 배치');
+sec('유리병 편지: 자리 4곳');
 let info = await ev(() => H.bottleInfo());
-const first = info.bs;
-check('유리병 4개가 있다', info.bs.length === 4 && info.nodeCount === 4, info.bs);
+const sites = info.sites;
+check('자리는 4곳', sites.length === 4, sites);
 check('캠프 문에서 18칸 이상', info.minDoor >= 18, info.minDoor);
 check('서로 15칸 이상', info.minPair >= 15, info.minPair);
-check('문에서 걸어서 도달(공개 API BFS)', info.reach.every(Boolean), info.reach);
-check('문에서 걸어서 도달(디버그 훅)', info.reach2.every(Boolean), info.reach2);
+check('문에서 가까운 순으로 정렬, 등장일 1·2·3·5', info.sorted && sites.map((b) => b.day).join() === '1,2,3,5', sites.map((b) => b.slot + ':' + b.day));
+check('네 자리 모두 문에서 걸어서 도달(공개 API BFS)', info.siteReach.every(Boolean), info.siteReach);
 check('모래·풀·바위 바닥 위', info.ground.every((g) => ['SAND', 'GRASS', 'ROCK'].includes(g)), info.ground);
-check('다른 노드와 겹치지 않고 nodeAt으로 잡힌다', info.nodeOK.every(Boolean), info.nodeOK);
-check('유리병은 길을 막지 않는다', await ev(() => G.debug.world.bottles().every((b) => !G.world.blocked(b.tx * 16 + 8, b.ty * 16 + 8, 5))));
-const sites = await ev(() => G.debug.world.bottleSites());
-check('자리 이름: 북·동·서·바위', sites.map((s) => s.slot).join() === 'north,east,west,rock', sites);
+check('네 자리 모두 다른 노드와 겹치지 않는다', info.siteFree.every(Boolean), info.siteFree);
+check('북·동·서·바위 자리가 하나씩', sites.map((b) => b.slot).sort().join() === 'east,north,rock,west');
+
+sec('유리병 편지: 1·2·3·5일째에 하나씩');
+check('새 게임 1일째에는 1개만(가장 가까운 자리), 이벤트 없음', info.bs.length === 1 && info.nodeCount === 1 && same(info.bs[0], { tx: sites[0].tx, ty: sites[0].ty }) && (await ev(() => H.arrived.length)) === 0, info.bs);
+check('놓인 병은 nodeAt으로 잡히고 도달 가능, 길을 막지 않는다', info.nodeOK.every(Boolean) && info.reach.every(Boolean) && info.reach2.every(Boolean) && (await ev(() => G.debug.world.bottles().every((b) => !G.world.blocked(b.tx * 16 + 8, b.ty * 16 + 8, 5)))));
+const seq = await ev(() => {
+  const out = [];
+  for (let i = 0; i < 6; i++) { const n0 = H.arrived.length; G.time.nextDay(); out.push({ day: G.state.time.day, live: H.live(), ev: H.arrived.slice(n0) }); }
+  return out;
+});
+check('2·3·5일째 아침에 하나씩 늘어난다(4·6·7일째는 그대로)', seq.map((q) => q.day + ':' + q.live).join() === '2:2,3:3,4:3,5:4,6:4,7:4', seq.map((q) => q.day + ':' + q.live));
+check('bottle:arrived는 2·3·5일째에 한 번씩(모두 3번)', seq.map((q) => q.ev.length).join() === '1,1,0,1,0,0', seq.map((q) => q.ev.length));
+check('이벤트 좌표 = 그날 나타난 자리', same(seq[0].ev[0], { tx: sites[1].tx, ty: sites[1].ty }) && same(seq[1].ev[0], { tx: sites[2].tx, ty: sites[2].ty }) && same(seq[3].ev[0], { tx: sites[3].tx, ty: sites[3].ty }), [seq[0].ev, seq[1].ev, seq[3].ev]);
+info = await ev(() => H.bottleInfo());
+check('4개가 다 나오면 제자리·겹침 없음·도달 가능', same(info.bs, sites.map((b) => ({ tx: b.tx, ty: b.ty }))) && info.nodeOK.every(Boolean) && info.reach.every(Boolean), info.bs);
 
 sec('유리병 편지: 시드가 같으면 위치가 같다');
 await ev(() => G.debug.start({ petKind: 'cat' }));
 await wait(200);
-check('새 게임을 다시 시작해도 같은 자리', JSON.stringify(await ev(() => G.debug.world.bottles())) === JSON.stringify(first));
+check('새 게임을 다시 시작해도 같은 4곳, 다시 1개부터', same(await ev(() => G.debug.world.bottleSites()), sites) && (await ev(() => H.live())) === 1);
 await load();
-check('타이틀 화면의 섬에도 같은 자리', JSON.stringify(await ev(() => G.debug.world.bottles())) === JSON.stringify(first));
+check('타이틀 화면의 섬에도 같은 자리(1개)', same(await ev(() => G.debug.world.bottleSites()), sites) && same(await ev(() => G.debug.world.bottles()), [{ tx: sites[0].tx, ty: sites[0].ty }]));
 await ev(() => G.debug.start({ petKind: 'dog' }));
 await wait(200);
-check('페이지를 새로 열어도 같은 자리', JSON.stringify(await ev(() => G.debug.world.bottles())) === JSON.stringify(first));
+check('페이지를 새로 열어도 같은 4곳', same(await ev(() => G.debug.world.bottleSites()), sites));
 
 sec('유리병 편지: 줍기 → 저장 → 새로고침 → 이어하기');
+await clean();
+await ev(() => G.debug.start({ petKind: 'dog' }));
+await wait(200);
 const picked = await ev(() => {
-  const b = G.debug.world.bottles()[1], nd = G.world.nodeAt(b.tx, b.ty);
+  const b = G.debug.world.bottles()[0], nd = G.world.nodeAt(b.tx, b.ty);
   G.world.harvestNode(nd);
   if (G.blueprints) G.blueprints.find();
-  return { b, left: G.debug.world.bottles().length, res: G.state.res[b.tx + ',' + b.ty], at: !!G.world.nodeAt(b.tx, b.ty), saved: G.save() };
+  return { b, left: H.live(), res: G.state.res[b.tx + ',' + b.ty], at: !!G.world.nodeAt(b.tx, b.ty) };
 });
-check('주우면 3개 남는다', picked.left === 3 && !picked.at, picked);
+check('1일째 병을 주우면 0개 남는다', picked.left === 0 && !picked.at, picked);
 check('state.res에 다시 안 생기는 값으로 기록', typeof picked.res === 'number' && picked.res > 100000, picked.res);
-await ev(() => { for (let i = 0; i < 3; i++) G.time.nextDay(); });
-check('같은 접속에서 3일 지나도 3개', (await ev(() => G.debug.world.bottles().length)) === 3);
-await ev(() => G.save());
+let st2 = await ev(() => { const n0 = H.arrived.length; G.time.nextDay(); const r = { live: G.debug.world.bottles(), ev: H.arrived.length - n0 }; G.save(); return r; });
+check('2일째: 둘째 병만 나타나고 주운 병은 돌아오지 않는다', st2.live.length === 1 && same(st2.live[0], { tx: sites[1].tx, ty: sites[1].ty }) && st2.ev === 1, st2);
 await load();
 check('저장이 있다', await ev(() => G.hasSave()));
 await ev(() => G.continue());
 await wait(300);
 info = await ev(() => H.bottleInfo());
-check('이어하기 후에도 3개만 남는다', info.bs.length === 3 && info.nodeCount === 3, info.bs);
+check('이어하기 후에도 그대로 1개(이벤트 없음)', info.bs.length === 1 && info.nodeCount === 1 && same(info.bs[0], { tx: sites[1].tx, ty: sites[1].ty }) && (await ev(() => H.arrived.length)) === 0, info.bs);
 check('주운 자리는 비어 있다', !(await ev((b) => !!G.world.nodeAt(b.tx, b.ty), picked.b)));
-check('남은 3개는 제자리', JSON.stringify(info.bs) === JSON.stringify(first.filter((b, i) => i !== 1)));
-const days = await ev(() => { const d0 = G.state.time.day; for (let i = 0; i < 12; i++) G.time.nextDay(); return { d: G.state.time.day - d0, n: G.debug.world.bottles().length, nodes: G.world.nodes.filter((n) => n.type === 'bottle').length }; });
-check('12일이 지나도 다시 생기지 않는다', days.d === 12 && days.n === 3 && days.nodes === 3, days);
+const days = await ev(() => { const d0 = G.state.time.day; for (let i = 0; i < 12; i++) G.time.nextDay(); return { d: G.state.time.day - d0, n: H.live(), nodes: G.world.nodes.filter((n) => n.type === 'bottle').length, ev: H.arrived.length }; });
+check('12일 더 지나면 나머지 3개만(주운 병은 재등장 없음, 이벤트 2번)', days.d === 12 && days.n === 3 && days.nodes === 3 && days.ev === 2, days);
 await ev(() => G.save());
 await load();
 await ev(() => G.continue());
 await wait(200);
-check('다시 새로고침·이어하기 후에도 3개', (await ev(() => G.debug.world.bottles().length)) === 3);
+check('다시 새로고침·이어하기 후에도 3개', (await ev(() => H.live())) === 3 && (await ev(() => H.arrived.length)) === 0);
 const all4 = await ev(() => {
   for (const b of G.debug.world.bottles()) G.world.harvestNode(G.world.nodeAt(b.tx, b.ty));
   for (let i = 0; i < 4; i++) G.time.nextDay();
   G.save();
-  return G.debug.world.bottles().length;
+  return { n: H.live(), ev: H.arrived.length };
 });
 await load();
 await ev(() => G.continue());
 await wait(200);
-check('4개 모두 주우면 이어하기 후에도 0개', all4 === 0 && (await ev(() => G.debug.world.bottles().length)) === 0);
+check('4개 모두 주우면 날이 지나도·이어하기 후에도 0개', all4.n === 0 && all4.ev === 0 && (await ev(() => H.live())) === 0, all4);
 
-sec('유리병 편지: 옛 저장(유리병이 없던 때)의 그 자리에 가구·상자가 있을 때');
-await ev(() => { try { localStorage.clear(); } catch (e) {} });
+sec('유리병 편지: 옛 저장(유리병이 없던 때) 이어하기');
+await clean();
+await ev(() => G.debug.start({ petKind: 'dog' }));
+await wait(200);
+await ev(() => { G.state.time.day = 3; G.save(); });
 await load();
+await ev(() => G.continue());
+await wait(300);
+check('3일째 옛 저장: 3개가 이벤트 없이 한꺼번에', (await ev(() => H.live())) === 3 && (await ev(() => H.arrived.length)) === 0, await ev(() => G.debug.world.bottles()));
+st2 = await ev(() => { G.time.nextDay(); const a = { live: H.live(), ev: H.arrived.length }; G.time.nextDay(); a.live5 = H.live(); a.ev5 = H.arrived.length; return a; });
+check('그 뒤 4일째는 그대로, 5일째에 넷째 병 + 이벤트 1번', st2.live === 3 && st2.ev === 0 && st2.live5 === 4 && st2.ev5 === 1, st2);
+await clean();
 await ev(() => G.debug.start({ petKind: 'dog' }));
 await wait(200);
 const old = await ev(() => {
   const s = G.debug.world.bottleSites();
-  // 옛 저장 흉내: 유리병 자리 0에 통나무 의자, 자리 2에 표류 상자가 이미 놓여 있다
+  // 5일째 옛 저장 흉내: 유리병 자리 0에 통나무 의자, 자리 2에 표류 상자가 이미 놓여 있다
+  G.state.time.day = 5;
   G.state.placed.island.push({ id: 'log_seat', tx: s[0].tx, ty: s[0].ty });
   G.state.res._c = [[s[2].tx, s[2].ty]];
   G.save();
@@ -190,25 +222,26 @@ await wait(300);
 info = await ev(() => H.bottleInfo());
 const moved0 = info.bs.find((b) => Math.hypot(b.tx - old[0].tx, b.ty - old[0].ty) <= 2.9 && !(b.tx === old[0].tx && b.ty === old[0].ty));
 const moved2 = info.bs.find((b) => Math.hypot(b.tx - old[2].tx, b.ty - old[2].ty) <= 2.9 && !(b.tx === old[2].tx && b.ty === old[2].ty));
-check('옛 저장에도 4개가 나타난다', info.bs.length === 4, info.bs);
+check('5일째 옛 저장: 4개가 이벤트 없이 한꺼번에 나타난다', info.bs.length === 4 && (await ev(() => H.arrived.length)) === 0, info.bs);
 check('가구가 있던 자리의 병은 옆 빈칸으로', !!moved0, moved0);
 check('상자가 있던 자리의 병도 옆 빈칸으로', !!moved2, moved2);
 check('가구·상자는 그대로', await ev((s) => !!G.world.placedAt(s[0].tx, s[0].ty) && G.world.nodeAt(s[2].tx, s[2].ty).type === 'crate', old));
-check('옮겨진 병도 겹치지 않고 도달 가능', info.nodeOK.every(Boolean) && info.reach.every(Boolean), info);
+check('옮겨진 병도 겹치지 않고 도달 가능', info.nodeOK.every(Boolean) && info.reach.every(Boolean), info.bs);
 const mv = await ev(({ b, site }) => {
   G.world.harvestNode(G.world.nodeAt(b.tx, b.ty));
   const k = site.tx + ',' + site.ty;
-  const r = { res: G.state.res[k], n: G.debug.world.bottles().length };
+  const r = { res: G.state.res[k], n: H.live() };
   G.world.unplace(G.world.placedAt(site.tx, site.ty)); // 가구를 치워도
   for (let i = 0; i < 3; i++) G.time.nextDay();
+  r.ev = H.arrived.length;
   G.save();
   return r;
 }, { b: moved0 || info.bs[0], site: old[0] });
-check('옮겨진 병을 주우면 제자리 열쇠로 영구 기록', mv.res > 100000 && mv.n === 3, mv);
+check('옮겨진 병을 주우면 제자리 열쇠로 영구 기록', mv.res > 100000 && mv.n === 3 && mv.ev === 0, mv);
 await load();
 await ev(() => G.continue());
 await wait(200);
-check('가구를 치우고 이어해도 그 병은 다시 안 생긴다', (await ev(() => G.debug.world.bottles().length)) === 3 && !(await ev((s) => !!G.world.nodeAt(s.tx, s.ty), old[0])));
+check('가구를 치우고 이어해도 그 병은 다시 안 생긴다', (await ev(() => H.live())) === 3 && !(await ev((s) => !!G.world.nodeAt(s.tx, s.ty), old[0])));
 
 /* ───────── 가구 상태별 모습 · 빛 ───────── */
 sec('불: 켜짐/꺼짐에 따른 빛·불티');
@@ -284,6 +317,45 @@ check('꺼진 벽난로는 빛 목록에 없다', !(await ev(() => H.lit(fp))));
 await ev(() => { G.state.player.map = 'island'; G.world.setMap('island'); const d = G.world.homeDoor(); G.state.player.x = d.tx * 16 + 8; G.state.player.y = (d.ty + 2) * 16 + 12; });
 await wait(200);
 check('섬으로 나오면 섬의 빛 목록(랜턴)만', await ev(() => { const l = G.debug.world.lights(); return l.length === 1 && l[0].id === 'lantern_post'; }), await ev(() => G.debug.world.lights()));
+
+/* ───────── pushGlint ───────── */
+sec('pushGlint: 어둠을 입힌 뒤에 그리는 1px 점');
+await ev(() => {
+  G.state.time.minutes = 23 * 60; G.state.time.weather = 'clear';
+  // 화면 안의 바다 칸 하나(반딧불·가구 빛이 닿지 않는 곳)
+  const p = G.state.player, m = G.world.map;
+  let spot = null;
+  for (let r = 3; r < 12 && !spot; r++) for (let dy = -r; dy <= r && !spot; dy++) for (let dx = -r; dx <= r && !spot; dx++) {
+    const tx = Math.floor(p.x / 16) + dx, ty = Math.floor(p.y / 16) + dy;
+    if (G.world.waterKind(tx, ty) !== 'sea') continue;
+    const sx = tx * 16 + 8 - G.world.cam.x, sy = ty * 16 + 8 - G.world.cam.y;
+    if (sx > 4 && sy > 4 && sx < G.view.w - 4 && sy < G.view.h - 4) spot = { x: tx * 16 + 8, y: ty * 16 + 8 };
+  }
+  window.GL = { spot, on: true, hit: 0, miss: 0, frames: 0 };
+  const orig = G.world.render;
+  G.world.render = function (ctx) {
+    if (GL.on && GL.spot) G.world.pushGlint(GL.spot.x, GL.spot.y, '#ff40c0');
+    orig.call(G.world, ctx);
+    if (!GL.spot) return;
+    const d = ctx.getImageData(GL.spot.x - G.world.cam.x, GL.spot.y - G.world.cam.y, 1, 1).data;
+    GL.frames++;
+    if (d[0] === 255 && d[1] === 64 && d[2] === 192) GL.hit++; else GL.miss++;
+  };
+});
+await wait(600);
+st = await ev(() => { const r = { spot: GL.spot, hit: GL.hit, miss: GL.miss, dark: G.time.darkness() }; GL.on = false; GL.hit = GL.miss = 0; return r; });
+check('밤에 넣은 점이 어둠에 덮이지 않고 제 색 그대로 찍힌다', !!st.spot && st.dark > 0.9 && st.hit > 10 && st.miss === 0, st);
+await wait(400);
+st = await ev(() => { const r = { hit: GL.hit, miss: GL.miss }; GL.hit = GL.miss = 0; return r; });
+check('넣지 않은 프레임에는 남지 않는다(매 프레임 비움)', st.hit === 0 && st.miss > 10, st);
+st = await ev(() => { G.world.pushGlint(NaN, 3, 'white'); G.world.pushGlint(GL.spot.x, GL.spot.y); G.world.pushGlint(GL.spot.x, GL.spot.y, 'ember'); return true; });
+await wait(200);
+check('색 생략·PAL 이름·잘못된 좌표에도 오류 없음', st === true);
+await ev(() => { G.state.player.map = 'home'; G.world.setMap('home'); GL.spot = { x: 40, y: 60 }; GL.on = true; GL.hit = GL.miss = 0; });
+await wait(400);
+st = await ev(() => { const r = { hit: GL.hit, miss: GL.miss }; GL.on = false; GL.spot = null; G.state.player.map = 'island'; G.world.setMap('island'); G.state.time.minutes = 9 * 60; return r; });
+check('실내 맵에서는 무시된다', st.hit === 0 && st.miss > 10, st);
+await wait(200);
 
 /* ───────── spawnPoint ───────── */
 sec('spawnPoint(opts.nearPond)');
@@ -378,7 +450,7 @@ st = await ev(() => {
   return out;
 });
 check('집 3단계(섬 차지 칸·실내 크기·출구)', st.every(Boolean), st);
-check('집을 넓혀도 유리병은 그대로 4개', (await ev(() => G.debug.world.bottles().length)) === 4);
+check('집을 넓혀도 유리병은 그대로(5일째 4개)', (await ev(() => G.state.time.day)) === 5 && (await ev(() => H.live())) === 4);
 
 if (args.includes('--seeds')) {
   sec('다른 시드에서도 유리병 조건을 지킨다');
@@ -386,7 +458,8 @@ if (args.includes('--seeds')) {
     await ev((s) => G.debug.start({ petKind: 'dog', seed: s }), seed);
     await wait(150);
     const i = await ev(() => H.bottleInfo());
-    check('시드 ' + seed, i.bs.length === 4 && i.minDoor >= 18 && i.minPair >= 15 && i.reach.every(Boolean) && i.nodeOK.every(Boolean), { n: i.bs.length, door: i.minDoor, pair: i.minPair, ground: i.ground.join('/') });
+    const n5 = await ev(() => { for (let k = 0; k < 4; k++) G.time.nextDay(); const r = H.bottleInfo(); return { n: r.bs.length, ok: r.nodeOK.every(Boolean) && r.reach.every(Boolean) }; });
+    check('시드 ' + seed, i.sites.length === 4 && i.bs.length === 1 && i.minDoor >= 18 && i.minPair >= 15 && i.sorted && i.siteReach.every(Boolean) && i.siteFree.every(Boolean) && n5.n === 4 && n5.ok, { day1: i.bs.length, day5: n5.n, door: i.minDoor, pair: i.minPair, ground: i.ground.join('/') });
   }
 }
 

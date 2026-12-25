@@ -366,26 +366,7 @@
   const low = () => window.innerHeight <= 480; // 가로로 든 폰
   const sfx = (n) => { try { G.sfx(n); } catch (e) { /* 무시 */ } };
 
-  /* 평화 모드도 음량과 같은 "기기 설정" 칸에 기억한다.
-   * core 의 readSettings/writeSettings 는 sfx·music 만 다루므로(계약 보완 필요 — 보고함) 여기서 peace 를 덧붙인다.
-   * core 가 나중에 peace 를 직접 다루게 되면 아래 덧붙임은 아무 일도 하지 않는다. */
-  (function () {
-    const read = G.readSettings, write = G.writeSettings;
-    if (typeof read !== 'function' || typeof write !== 'function') return;
-    const raw = () => { try { return JSON.parse(localStorage.getItem(G.SETTINGS_KEY) || 'null'); } catch (e) { return null; } };
-    G.readSettings = function () {
-      const s = read.apply(G, arguments);
-      if (s && typeof s.peace !== 'boolean') { const r = raw(); if (r && typeof r.peace === 'boolean') s.peace = r.peace; }
-      return s;
-    };
-    G.writeSettings = function (st) {
-      write.apply(G, arguments);
-      try {
-        const r = raw();
-        if (r && st && typeof st.peace === 'boolean' && r.peace !== st.peace) { r.peace = st.peace; localStorage.setItem(G.SETTINGS_KEY, JSON.stringify(r)); }
-      } catch (e) { /* 저장소를 못 쓰면 이번 접속 동안만 유지 */ }
-    };
-  })();
+  /* 음량·평화 모드는 세이브와 따로 기기에 기억한다(core 의 readSettings/writeSettings 가 peace 까지 다룬다) */
   function saveSettings() { try { if (G.state && G.state.settings) G.writeSettings(G.state.settings); } catch (e) { /* 무시 */ } }
 
   /* 아이템 아이콘 <img> */
@@ -687,7 +668,11 @@
     E.hint = el('div', 'patch hud-hint', { hidden: true, 'aria-live': 'polite' }, E.hintKey, E.hintT);
 
     // 은신처에 숨어 있을 때 화면 아래에 뜨는 작은 안내
-    E.hide = el('div', 'patch hud-hide', { hidden: true, role: 'status' }, el('b', null, '숨는 중'), el('i', 'dot'), el('span', null, '움직이면 나와요'));
+    // 활이 있으면 "F 활쏘기"(터치는 B), 없으면 흐린 글씨로 알려 준다
+    E.hideKey = el('kbd', 'hint-k');
+    E.hideBow = el('span', 'hh-bow', { hidden: true }, el('i', 'dot'), E.hideKey, el('span', null, '활쏘기'));
+    E.hideNo = el('span', 'hh-no', { hidden: true }, el('i', 'dot'), E.hideNoT = el('span', null, '활이 없어요'));
+    E.hide = el('div', 'patch hud-hide', { hidden: true, role: 'status' }, el('b', null, '숨는 중'), el('i', 'dot'), el('span', null, '움직이면 나와요'), E.hideBow, E.hideNo);
 
     E.hud = el('div', 'hud',
       el('div', 'hud-tl', status, E.pet, E.quest),
@@ -759,12 +744,15 @@
   const toasts = [];
   const bannerQ = []; // 차례를 기다리는 배너(수첩 달성·물고기·설계도). 배너는 한 번에 하나만 보인다
   const isCard = (t) => t.kind === 'quest' || t.kind === 'fish' || t.kind === 'blueprint';
+  let bannerGap = 0; // 패널을 닫은 직후 잠깐 숨을 고르고 첫 배너를 올린다
+  /* 패널(가방·제작·요리·훈제·수첩·설정)이 열려 있는 동안에는 배너를 띄우지 않고 줄에 붙잡아 둔다 */
+  const bannerHeld = () => !!P.name;
   function pushToast(node, life, box, extra) {
     extra = extra || {};
     if (box === E.banner && isCard(extra)) {
-      // 떠 있는(사라지는 중인 것 포함) 배너가 있거나 줄이 있으면 뒤에 선다
+      // 패널이 열려 있거나, 떠 있는(사라지는 중인 것 포함) 배너가 있거나, 줄이 있으면 뒤에 선다
       const cur = toasts.find((t) => t.box === box && isCard(t));
-      if (cur || bannerQ.length) {
+      if (bannerHeld() || cur || bannerQ.length) {
         // 지금 떠 있는 배너는 조금 일찍 내린다
         if (cur && !cur.out) cur.life = Math.min(cur.life, Math.max(cur.t + 0.4, 2.2));
         if (bannerQ.length < 12) bannerQ.push({ node, life, extra });
@@ -773,10 +761,24 @@
     }
     return showToast(node, life, box, extra);
   }
+  /* 패널을 열 때: 떠 있던 배너는 거둬서 줄 맨 앞에 다시 세운다(닫으면 처음부터 다시 보여 준다) */
+  function holdBanners() {
+    for (let i = toasts.length - 1; i >= 0; i--) {
+      const t = toasts[i];
+      if (t.box !== E.banner || !isCard(t) || t.out) continue;
+      if (t.el.parentNode) t.el.parentNode.removeChild(t.el);
+      toasts.splice(i, 1);
+      bannerQ.unshift({ node: t.el, life: t.life0 || t.life, extra: t.extra || { kind: t.kind } });
+    }
+  }
   function showToast(node, life, box, extra) {
-    const t = Object.assign({ el: node, t: 0, life, box, out: false }, extra);
+    const t = Object.assign({ el: node, t: 0, life, life0: life, box, out: false, extra }, extra);
     toasts.push(t);
-    if (box === E.banner) node.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); t.t = Math.max(t.t, t.life); });
+    if (box === E.banner) {
+      // 눌러서 바로 닫기(거뒀다가 다시 올린 배너에 두 번 달지 않는다)
+      if (!node._toast) node.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); const c = node._toast; if (c) c.t = Math.max(c.t, c.life); });
+      node._toast = t;
+    }
     box.appendChild(node);
     // 너무 많이 쌓이면 오래된 것부터 내보낸다
     const same = toasts.filter((x) => x.box === box && !x.out);
@@ -794,8 +796,9 @@
         toasts.splice(i, 1);
       }
     }
-    // 앞 배너가 완전히 사라진 뒤에 다음 배너를 올린다(뒤에 더 기다리면 조금 짧게)
-    if (bannerQ.length && !toasts.some((t) => t.box === E.banner && isCard(t))) {
+    // 앞 배너가 완전히 사라진 뒤에 다음 배너를 올린다(뒤에 더 기다리면 조금 짧게). 패널이 열려 있으면 기다린다
+    if (bannerGap > 0) bannerGap -= dt;
+    else if (bannerQ.length && !bannerHeld() && !toasts.some((t) => t.box === E.banner && isCard(t))) {
       const n = bannerQ.shift();
       showToast(n.node, bannerQ.length ? Math.min(n.life, 2.6) : n.life, E.banner, n.extra);
     }
@@ -904,6 +907,7 @@
     if (name === 'smoke' && !smokeTarget()) { flash('훈제소 앞에서 열 수 있어요.'); return false; }
     const was = P.name;
     P.name = name;
+    if (!was) holdBanners();
     P.t = 0;
     P.dirty = false;
     if (opts && opts.tab) { if (name === 'craft') P.craftTab = opts.tab; else if (name === 'journal') P.journalTab = opts.tab; }
@@ -918,6 +922,7 @@
     return true;
   }
   function hidePanel() {
+    if (P.name) bannerGap = 0.3;
     P.name = null; P.rows = null; P.bag = null; P.fire = null; P.smoke = null;
     if (E.panel) { E.panel.hidden = true; E.scrim.hidden = true; clear(E.panel); }
   }
@@ -1810,17 +1815,19 @@
     const V = G.view;
     if (!V) return;
     const ins = V.inset || (V.inset = { top: 0, bottom: 0 });
-    let top = 0, bottom = 0;
+    let top = 0, bottom = 0, bb = 0;
     if (G.mode === 'build' && E.build && !E.build.hidden) {
       const r = E.build.getBoundingClientRect();
       const k = V.scale || 1, edge = 4; // 픽셀 테두리가 바깥으로 나온 만큼
       if (r.height > 0) {
-        if (r.top + r.height / 2 < window.innerHeight / 2) top = Math.ceil((r.bottom + edge) / k);
+        if (r.top + r.height / 2 < window.innerHeight / 2) { top = Math.ceil((r.bottom + edge) / k); bb = Math.round(r.bottom); }
         else bottom = Math.ceil((window.innerHeight - r.top + edge) / k);
       }
     }
     if (ins.top !== top) ins.top = top;
     if (ins.bottom !== bottom) ins.bottom = bottom;
+    // 꾸미기 줄이 위에 있을 때 그 아래로 알림을 내린다(css 의 --build-b)
+    if (hc.buildB !== bb && root) { hc.buildB = bb; if (bb) root.style.setProperty('--build-b', bb + 'px'); else root.style.removeProperty('--build-b'); }
   }
   function enterBuild(sel) {
     if (!inited || fd.on || cf) return;
@@ -1975,6 +1982,9 @@
     else text = touch ? '가구를 고르고 놓을 칸을 톡 눌러요. 놓인 가구를 누르면 거둬요.' : '가구를 고르고 놓을 칸을 가리켜요. 놓인 가구는 거둘 수 있어요.';
     const key = cls + '|' + text;
     if (B.info !== key) { B.info = key; E.buildInfo.className = 'b-info ' + cls; setText(E.buildInfo, text); }
+    // 설명 줄: 고른 가구가 바뀔 때만 다시 쓴다(줄 높이가 바뀌므로 카메라 여백도 다시 잰다)
+    const desc = (d && d.desc) || '';
+    if (B.desc !== desc) { B.desc = desc; setText(E.buildDesc, desc); E.buildDesc.hidden = !desc; syncInset(); }
     setText(E.buildCozy, cozy());
   }
   /* 월드 좌표에 유령 가구와 칸 테두리를 그린다(월드가 y정렬 목록에 넣어 줌) */
@@ -2281,13 +2291,15 @@
     E.tray = el('div', 'tray scroll-x');
     E.buildInfo = el('span', 'b-info');
     E.buildCozy = el('b');
+    E.buildDesc = el('p', 'b-desc', { hidden: true }); // 고른 가구의 설명(어디에 놓으면 좋은지)
     E.build = el('div', 'build patch', { hidden: true },
       el('span', 'b-tag', '꾸미기'),
       el('div', 'b-tray', E.tray),
       el('div', 'b-side', E.buildInfo,
         el('p', 'b-keys', keyLine([[['Space'], '놓기·거두기'], [['F'], '다음'], [['B'], '끝내기']]))),
       el('span', 'b-cozy', sprImg('ui_cozy', 1), E.buildCozy),
-      button('btn b-end', '끝내기', () => exitBuild()));
+      button('btn b-end', '끝내기', () => exitBuild()),
+      E.buildDesc);
     // 스크롤 막대가 없어도 휠로 가구 칸을 넘길 수 있게
     E.tray.addEventListener('wheel', (e) => { E.tray.scrollLeft += e.deltaY || e.deltaX; e.preventDefault(); }, { passive: false });
     root.appendChild(E.build);
@@ -2357,10 +2369,24 @@
   function tickHide() {
     let hid = false;
     try { hid = (G.mode === 'play' || G.mode === 'fishing') && !!(G.game && G.game.hiddenIn); } catch (e) { hid = false; }
-    if (hc.hid === hid) return;
-    hc.hid = hid;
-    E.hide.hidden = !hid;
-    if (hid && tip.t > 0) { tip.t = 0; E.tip.hidden = true; } // 첫 조작 안내와 자리가 겹치지 않게
+    if (hc.hid !== hid) {
+      hc.hid = hid;
+      E.hide.hidden = !hid;
+      root.classList.toggle('hiding', hid); // 숨는 동안 아이템 알림을 안내 막대 위로 올린다(css)
+      if (hid && tip.t > 0) { tip.t = 0; E.tip.hidden = true; } // 첫 조작 안내와 자리가 겹치지 않게
+    }
+    if (!hid) return;
+    // 활쏘기 안내: 활(과, 화살이 따로 있는 판이라면 화살)이 있어야 쏠 수 있다
+    const bow = G.inv.has('bow');
+    const noArrow = bow && !!(G.ITEMS && G.ITEMS.arrow) && !G.inv.has('arrow');
+    const sig = (bow ? 1 : 0) + (noArrow ? 2 : 0) + (touch ? 4 : 0);
+    if (hc.hideSig === sig) return;
+    hc.hideSig = sig;
+    const can = bow && !noArrow;
+    E.hideBow.hidden = !can;
+    E.hideNo.hidden = can;
+    setText(E.hideKey, touch ? 'B' : 'F');
+    setText(E.hideNoT, noArrow ? '화살이 없어요' : '활이 없어요');
   }
 
   let poll = 0;

@@ -145,14 +145,14 @@
     signpost: { name: '나무 표지판', w: 1, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 2, desc: '우리 캠프 이름을 새겼어요.' },
     string_lights: { name: '조개 전구 줄', w: 2, h: 1, where: 'out', kind: 'decor', solid: true, light: 52, frames: 2, cozy: 10, desc: '반짝반짝, 캠핑 감성의 완성.' },
     drying_rack: { name: '생선 건조대', w: 2, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 5, desc: '바닷바람에 생선이 꾸덕꾸덕.' },
-    firewood_rack: { name: '장작 더미', w: 1, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 3, desc: '든든하게 쌓아 둔 장작.' },
+    firewood_rack: { name: '장작 더미', w: 1, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 3, desc: '불 가까이(2칸 안) 두면 장작이 절반만 들어요.' },
     chest: { name: '나무 상자', w: 1, h: 1, where: 'both', kind: 'decor', solid: true, cozy: 3, desc: '캠핑 짐을 넣어 둔 상자.' },
     pet_house: { name: '반려동물 집', w: 1, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 8, desc: '작은 친구의 보금자리.' },
     // 2차 확장 — kind: trap(덫) smoker(훈제소) hide(사냥 은신처). 상태에 따라 모습이 바뀌는 가구는 core의 G.furnLook(obj) 참고
-    snare: { name: '상자 덫', w: 1, h: 1, where: 'out', kind: 'trap', solid: true, frames: 2, stateFrames: true, cozy: 0, desc: '캠프에서 멀리 놓아 두면 다음 날 작은 동물이 들어와 있어요.' },
+    snare: { name: '상자 덫', w: 1, h: 1, where: 'out', kind: 'trap', solid: true, frames: 2, stateFrames: true, cozy: 0, desc: '텐트에서 멀찍이(8칸 넘게) 놓아 두면 다음 날 작은 동물이 들어와 있어요.' },
     smokehouse: { name: '훈제소', w: 2, h: 1, where: 'out', kind: 'smoker', solid: true, frames: 2, cozy: 10, desc: '생선과 고기를 넣어 두면 몇 시간 뒤 훈제가 돼요.' },
     hunting_hide: { name: '사냥 은신처', w: 1, h: 1, where: 'out', kind: 'hide', solid: true, frames: 2, stateFrames: true, cozy: 3, desc: '숨어 있으면 동물들이 알아채지 못해요.' },
-    stone_oven: { name: '돌 화덕', w: 1, h: 1, where: 'out', kind: 'fire', solid: true, light: 60, frames: 4, cozy: 12, desc: '돌을 쌓아 만든 화덕. 요리도 하고 불도 쬐어요.' },
+    stone_oven: { name: '돌 화덕', w: 1, h: 1, where: 'out', kind: 'fire', solid: true, light: 60, frames: 4, cozy: 12, desc: '돌이 열을 품어 장작이 천천히 타요. 요리도 하고 불도 쬐어요.' },
     swing: { name: '나무 그네', w: 2, h: 1, where: 'out', kind: 'seat', solid: true, cozy: 9, desc: '흔들흔들, 바람 쐬기 좋은 자리.' },
     log_bench: { name: '통나무 벤치', w: 2, h: 1, where: 'both', kind: 'seat', solid: true, cozy: 6, desc: '둘이 나란히 앉는 긴 의자.' },
     // 실내 가구
@@ -263,7 +263,7 @@
     { id: 'hunt', name: '사냥꾼의 쪽지', desc: '풀숲에 숨어 기다리는 법이 적혀 있어요.', unlocks: ['hunting_hide'] },
     { id: 'smoke', name: '훈제소 설계도', desc: '연기로 음식을 오래 두고 먹는 법.', unlocks: ['smokehouse'] },
     { id: 'wood', name: '목수의 도안', desc: '그네와 긴 의자를 짜는 법.', unlocks: ['swing', 'log_bench'] },
-    { id: 'stone', name: '돌 쌓는 법', desc: '바람에도 꺼지지 않는 화덕 만들기.', unlocks: ['stone_oven'] },
+    { id: 'stone', name: '돌 쌓는 법', desc: '장작이 천천히 타는 화덕 만들기.', unlocks: ['stone_oven'] },
   ];
   /* 훈제: 넣는 것 → 나오는 것, 걸리는 게임 시간(분). '@fish' = 물고기 아무거나 */
   G.SMOKE = { '@fish': { out: 'smoked_fish', min: 180 }, meat_raw: { out: 'jerky', min: 240 } };

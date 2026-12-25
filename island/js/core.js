@@ -300,6 +300,8 @@
       quests: {}, // 완료한 수첩 항목 { id: true }
       fishdex: {}, // { fishId: {n: 마릿수, best: 최대 cm} }
       blueprints: {}, // 찾은 설계도 { id: true }
+      fuelBank: {}, // 거둬들인 불 가구의 남은 연료 { furnId: [분, ...] }
+      flags: {}, // 한 번만 보여 주는 안내 등 { key: true }
       settings: Object.assign({ sfx: 0.8, music: 0.6, peace: false }, G.readSettings() || {}), // peace: 평화 모드(늑대 없음)
       savedAt: 0,
     };
@@ -627,6 +629,15 @@
       const lateNow = t.minutes >= 120 && t.minutes < 300;
       if (lateNow && !lateBefore) G.bus.emit('time:late');
     },
+    /** 낮잠: 같은 날 안에서 시간을 건너뛴다. 자는 동안 불은 1/4 속도로 타고, 훈제는 그대로 진행된다 */
+    nap(minutes) {
+      const t = G.state.time;
+      const m = Math.max(0, Math.min(minutes, 1439 - t.minutes));
+      t.minutes += m;
+      G.fire.burn(m * 0.25);
+      G.smoke.tick(m);
+      return m;
+    },
     /** 다음 날 아침으로 (잠자기/기절). wake: 일어나는 시각(분) */
     nextDay(wake) {
       const t = G.state.time;
@@ -668,13 +679,15 @@
   /** 옛 저장에 새 필드를 채운다 */
   G.migrate = function (s) {
     if (!s.blueprints) s.blueprints = {};
+    if (!s.fuelBank) s.fuelBank = {};
+    if (!s.flags) s.flags = {};
     if (!s.settings) s.settings = { sfx: 0.8, music: 0.6 };
     if (s.settings.peace == null) s.settings.peace = false;
     for (const m of ['island', 'home']) {
       for (const o of (s.placed[m] || [])) {
         const d = G.FURN[o.id];
         if (!d) continue;
-        if (d.kind === 'fire' && typeof o.fuel !== 'number') o.fuel = 8 * 60;
+        if (d.kind === 'fire' && typeof o.fuel !== 'number') o.fuel = 12 * 60;
         if (d.kind === 'smoker' && !Array.isArray(o.slots)) o.slots = [];
         if (d.kind === 'trap' && o.catch === undefined) o.catch = null;
       }
@@ -683,12 +696,14 @@
   };
 
   /* ───── 불: 모닥불·벽난로·돌 화덕은 장작이 있어야 탄다 ─────
-   * obj.fuel = 남은 불 시간(게임 분). 놓을 때 8시간. 나무 1개 = 4시간, 나뭇가지 1개 = 1시간, 최대 16시간.
-   * 장작 더미(firewood_rack)가 2칸 안에 있으면 절반 속도로 탄다.
+   * obj.fuel = 남은 불 시간(게임 분). 처음 놓을 때 12시간. 나무 1개 = 4시간, 나뭇가지 1개 = 1시간, 최대 16시간.
+   * 장작 더미(firewood_rack)가 2칸 안에 있으면 절반 속도로 탄다. 돌 화덕도 절반 속도(둘 다면 1/4).
+   * 거둬들이면 남은 연료를 state.fuelBank[id]에 맡겨 두었다가 다시 놓을 때 돌려준다(거뒀다 놓아 연료를 채우는 꼼수 방지).
+   * 남은 시간이 1시간 아래로 내려가는 순간 `fire:low {obj,map}`.
    * 꺼진 불: 빛·요리·불멍 불가. 스프라이트는 f_<id>_out.
    */
   G.fire = {
-    MAX: 16 * 60, START: 8 * 60, FUEL: { wood: 240, branch: 60 },
+    MAX: 16 * 60, START: 12 * 60, LOW: 60, FUEL: { wood: 240, branch: 60 },
     isFire(o) { const d = o && G.FURN[o.id]; return !!d && d.kind === 'fire'; },
     isLit(o) { return G.fire.isFire(o) && (typeof o.fuel !== 'number' || o.fuel > 0); },
     /** 남은 시간(시간 단위, 소수) */
@@ -724,8 +739,10 @@
           if (!racks) racks = list.filter((r) => r.id === 'firewood_rack');
           const d = G.FURN[o.id];
           const near = racks.some((r) => r.tx >= o.tx - 2 && r.tx <= o.tx + d.w + 1 && r.ty >= o.ty - 2 && r.ty <= o.ty + d.h + 1);
-          o.fuel -= minutes * (near ? 0.5 : 1);
+          const was = o.fuel;
+          o.fuel -= minutes * (near ? 0.5 : 1) * (o.id === 'stone_oven' ? 0.5 : 1);
           if (o.fuel <= 0) { o.fuel = 0; G.bus.emit('fire:out', { obj: o, map: m }); }
+          else if (was > G.fire.LOW && o.fuel <= G.fire.LOW) G.bus.emit('fire:low', { obj: o, map: m });
         }
       }
     },
@@ -749,13 +766,14 @@
    * obj.catch = null | 'rabbit' | 'pheasant' | 'duck'. 캠프(문)에서 8칸 이상 떨어져야 잘 잡힌다.
    */
   G.traps = {
+    /** 캠프(집 문)에서 8칸 이상 떨어졌나 — 가까우면 동물이 잘 안 온다 */
+    far(o) { const h = G.state.home; return h.tx == null || Math.hypot(o.tx - h.tx, o.ty - h.ty) >= 8; },
     roll() {
       const h = G.state.home;
       for (const o of (G.state.placed.island || [])) {
         const d = G.FURN[o.id];
         if (!d || d.kind !== 'trap' || o.catch) continue;
-        const far = h.tx == null || Math.hypot(o.tx - h.tx, o.ty - h.ty) >= 8;
-        if (Math.random() < (far ? 0.6 : 0.15)) {
+        if (Math.random() < (G.traps.far(o) ? 0.6 : 0.15)) {
           const r = Math.random();
           o.catch = r < 0.55 ? 'rabbit' : r < 0.85 ? 'pheasant' : 'duck';
         }
@@ -856,13 +874,20 @@
   G.bus.on('placed', (o) => {
     const d = o && G.FURN[o.id];
     if (!d) return;
-    if (d.kind === 'fire') o.fuel = G.fire.START;
+    if (d.kind === 'fire') {
+      const bank = G.state.fuelBank && G.state.fuelBank[o.id];
+      o.fuel = bank && bank.length ? bank.pop() : G.fire.START;
+    }
     if (d.kind === 'smoker') o.slots = [];
     if (d.kind === 'trap') o.catch = null;
   });
   G.bus.on('unplaced', (o) => {
     const d = o && G.FURN[o.id];
     if (!d) return;
+    if (d.kind === 'fire') {
+      const fb = G.state.fuelBank || (G.state.fuelBank = {});
+      (fb[o.id] || (fb[o.id] = [])).push(Math.max(0, typeof o.fuel === 'number' ? Math.round(o.fuel) : G.fire.START));
+    }
     if (d.kind === 'smoker' && o.slots) { for (const s of o.slots) G.inv.add(s.left <= 0 ? s.out : s.in, 1); o.slots = []; }
     if (d.kind === 'trap' && o.catch) G.traps.collect(o);
   });

@@ -279,7 +279,7 @@
    * 북쪽 해변 끝 · 동쪽 곶 · 서쪽 해변 끝 · 바위 언덕 안쪽. 캠프 문에서 18칸 이상, 서로 15칸 이상,
    * 걸어서 갈 수 있고 다른 노드와 겹치지 않으며 나무에 가려지지 않는 칸.
    */
-  const BOTTLE_DOOR = 18, BOTTLE_GAP = 15, BOTTLE_TOP = 48;
+  const BOTTLE_DOOR = 18, BOTTLE_GAP = 15, BOTTLE_TOP = 48, BOTTLE_DAYS = [1, 2, 3, 5];
   function genBottles(I) {
     if (!G.NODES.bottle) return [];
     const n = MW * MH, tiles = I.tiles, door = I.door, bb = I.bbox;
@@ -345,7 +345,11 @@
         best.push(bc);
       }
     }
-    return best.map((c, k) => ({ type: 'bottle', tx: c.x, ty: c.y, v: k, slot: slots[k].name }));
+    // 문에서 가까운 자리부터 1·2·3·5일째 아침에 하나씩 떠밀려 온다
+    const sites = best.map((c, k) => ({ type: 'bottle', tx: c.x, ty: c.y, v: k, slot: slots[k].name }));
+    sites.sort((p, q) => doorD(p.tx, p.ty) - doorD(q.tx, q.ty) || p.v - q.v);
+    sites.forEach((b, k) => { b.day = BOTTLE_DAYS[Math.min(k, BOTTLE_DAYS.length - 1)]; });
+    return sites;
   }
 
   /* ───────── 자원 배치(시드 고정) ───────── */
@@ -1017,14 +1021,7 @@
     // 유리병 편지: 아직 줍지 않은 것만. 옛 저장에도 나타나도록 다른 노드·상자 뒤에 놓고, 그 자리에 가구가 있으면 옆 빈칸으로
     refreshFurn('island');
     hbox = homeBox();
-    for (const b of isl.bottleDefs || []) {
-      const k = key(b.tx, b.ty);
-      if (st.res[k]) continue; // 이미 주운 병은 다시 생기지 않는다
-      const p = bottleSpot(b.tx, b.ty);
-      if (!p) continue;
-      const nd = addNode('bottle', p[0], p[1], b.v);
-      if (nd) { nd.bk = k; nd.sp = 0.4 + b.v * 0.37; bottles.push(nd); }
-    }
+    placeBottles(false); // 지난 날짜만큼 한꺼번에, 알림 없이
     W.nodes = nodes;
     home = buildHome();
     cur = st.player.map === 'home' ? 'home' : 'island';
@@ -1050,6 +1047,22 @@
     if (nodeGrid[nd.ty * MW + nd.tx] === nd) nodeGrid[nd.ty * MW + nd.tx] = null;
     const b = bottles.indexOf(nd);
     if (b >= 0) bottles.splice(b, 1);
+  }
+  /* 등장일(1·2·3·5일째)이 된 유리병 가운데 아직 줍지 않았고 놓여 있지 않은 것을 놓는다.
+   * announce면 새로 놓인 병마다 `bottle:arrived {tx, ty}` (알림 글은 main 담당) */
+  function placeBottles(announce) {
+    const day = state.time.day;
+    for (const b of isl.bottleDefs || []) {
+      const k = key(b.tx, b.ty);
+      if (day < (b.day || 1) || state.res[k]) continue; // 아직 안 왔거나, 이미 주운 병
+      if (bottles.some((nd) => nd.bk === k)) continue;
+      const p = bottleSpot(b.tx, b.ty);
+      if (!p) continue;
+      const nd = addNode('bottle', p[0], p[1], b.v);
+      if (!nd) continue;
+      nd.bk = k; nd.sp = 0.4 + b.v * 0.37; bottles.push(nd);
+      if (announce) G.bus.emit('bottle:arrived', { tx: nd.tx, ty: nd.ty });
+    }
   }
   /* 유리병을 놓을 칸: 제자리가 비었으면 그대로, 가구·상자가 차지했으면 가장 가까운 빈칸(다시 자랄 자원 자리는 피함) */
   function bottleSpot(tx, ty) {
@@ -1309,6 +1322,8 @@
       addNode(b.type, b.tx, b.ty, b.v);
       delete state.res[k];
     }
+    // 밤사이 떠밀려 온 유리병
+    try { placeBottles(true); } catch (e) { console.error('[world:bottle]', e); }
     // 표류 상자
     if (day >= (state.crateDay || 2)) {
       state.crateDay = Math.max(state.crateDay || 2, day - 2) + 3;
@@ -1785,6 +1800,13 @@
     if (snap || snapNext) { snapNext = false; const g = camGoal(); camFX = g.x; camFY = g.y; applyCam(); }
   };
   W.shake = function (amount) { shakeAmt = Math.max(shakeAmt, amount == null ? 2 : amount); };
+  /* 반짝임 점: 월드 좌표(px)의 1×1 점을 어둠(밤 조명)을 입힌 뒤에 그린다 → 밤에도 또렷하고 나무 수관에도 가려지지 않는다.
+   * 그 프레임에만 유효(그린 뒤 비움). 실내 맵에서는 무시. color는 G.PAL 이름 또는 CSS 색 */
+  const glints = [];
+  W.pushGlint = function (x, y, color) {
+    if (cur === 'home' || !(x === +x && y === +y) || glints.length >= 256) return;
+    glints.push(x, y, PAL[color] || color || PAL.lyellow);
+  };
   G.bus.on('resize', () => { lightCv = null; if (state && W.map) { const g = camGoal(); camFX = g.x; camFY = g.y; applyCam(); } });
 
   /* ═════════ update ═════════ */
@@ -1980,7 +2002,11 @@
     }
     ctx.globalAlpha = 1;
     drawLighting(ctx, vw, vh, camX, camY);
-    if (!indoors) { drawFlies(ctx, camX, camY); drawRain(ctx, camX, camY); }
+    if (!indoors) {
+      for (let k = 0; k < glints.length; k += 3) { ctx.fillStyle = glints[k + 2]; ctx.fillRect(Math.round(glints[k] - camX), Math.round(glints[k + 1] - camY), 1, 1); }
+      drawFlies(ctx, camX, camY); drawRain(ctx, camX, camY);
+    }
+    glints.length = 0;
   };
 
   /* ═════════ 검수용: 섬 전체 한 장 ═════════ */
@@ -2007,7 +2033,7 @@
       for (const d of ds) d[1]();
     }
     if (mode === 'tiles' || mode === 'bottles') { // 유리병 위치를 고리로 표시
-      for (const b of bottles) {
+      for (const b of isl.bottleDefs || []) { // 아직 오지 않은 자리도 표시
         const bx = b.tx * TS + 8, by = b.ty * TS + 8;
         x.fillStyle = PAL.white; x.fillRect(bx - 14, by - 14, 28, 3); x.fillRect(bx - 14, by + 11, 28, 3); x.fillRect(bx - 14, by - 14, 3, 28); x.fillRect(bx + 11, by - 14, 3, 28);
         x.fillStyle = PAL.red; x.fillRect(bx - 13, by - 13, 26, 1); x.fillRect(bx - 13, by + 12, 26, 1); x.fillRect(bx - 13, by - 13, 1, 26); x.fillRect(bx + 12, by - 13, 1, 26);
@@ -2033,10 +2059,10 @@
   /* ═════════ 디버그 훅 ═════════ */
   G.debug = G.debug || {};
   const D = (G.debug.world = G.debug.world || {});
-  /** 남아 있는 유리병 좌표 [{tx, ty}] */
+  /** 지금 섬에 놓여 있는 유리병 좌표 [{tx, ty}] (아직 오지 않은 병·주운 병 제외) */
   D.bottles = function () { return bottles.map((b) => ({ tx: b.tx, ty: b.ty })); };
-  /** 시드로 정해진 유리병 4곳(주웠는지와 무관) [{tx, ty, slot}] */
-  D.bottleSites = function () { return ((isl && isl.bottleDefs) || []).map((b) => ({ tx: b.tx, ty: b.ty, slot: b.slot })); };
+  /** 시드로 정해진 유리병 4곳(주웠는지·나타났는지와 무관, 문에서 가까운 순) [{tx, ty, slot, day(나타나는 날)}] */
+  D.bottleSites = function () { return ((isl && isl.bottleDefs) || []).map((b) => ({ tx: b.tx, ty: b.ty, slot: b.slot, day: b.day })); };
   /** 지금 켜져 있는 가구 빛 [{id, tx, ty, x, y, r}] (현재 맵). 상태를 그 자리에서 다시 읽는다.
    *  방금 꺼져서 잦아드는 중(약 0.5초)인 불빛은 넣지 않는다 */
   D.lights = function () {

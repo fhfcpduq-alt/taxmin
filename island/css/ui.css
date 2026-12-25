@@ -203,6 +203,11 @@
 .hud-hide { bottom: 66px; padding: 3px 12px 4px; font-size: var(--fs-s); color: var(--khaki); }
 .hud-hide b { color: var(--lleaf); font-weight: 700; }
 .hud-hide .dot { margin: 0 2px; }
+.hud-hide span { white-space: nowrap; }
+.hh-bow, .hh-no { display: inline-flex; align-items: center; gap: 6px; }
+.hh-bow[hidden], .hh-no[hidden] { display: none; }
+.hh-bow { color: var(--white); }
+.hh-no { opacity: .55; }
 .kl { display: inline-flex; align-items: center; white-space: nowrap; }
 .dot { display: inline-block; width: 3px; height: 3px; margin: 0 4px; background: var(--tan); }
 
@@ -263,7 +268,7 @@
   position: absolute; left: 0; right: 0; bottom: 12px; z-index: 14; margin: 0 auto;
   width: min(900px, calc(100% - var(--m) * 2));
   display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(170px, 280px) auto auto;
-  grid-template-areas: "tag tray side cozy end"; align-items: center; gap: 0 10px;
+  grid-template-areas: "tag tray side cozy end" "desc desc desc desc desc"; align-items: center; gap: 0 10px;
   padding: 3px 6px 3px 8px; pointer-events: auto;
 }
 .b-tag { grid-area: tag; padding: 1px 7px 2px; font-weight: 700; color: #3b1d12; background: var(--fire); }
@@ -280,6 +285,8 @@
 .b-keys { font-size: var(--fs-s); line-height: 20px; color: var(--khaki); white-space: nowrap; overflow: hidden; }
 .b-keys kbd { margin-left: 2px; }
 .b-keys .dot { margin: 0 3px; }
+.b-desc { grid-area: desc; margin: 0; padding: 0 4px 4px; font-size: var(--fs-s); line-height: 1.4; color: var(--khaki); overflow-wrap: anywhere; }
+.b-desc[hidden] { display: none; }
 .b-cozy { grid-area: cozy; display: inline-flex; align-items: center; gap: 4px; color: var(--glow); }
 .b-end { grid-area: end; --tap: 34px; margin: 3px 3px 6px; padding: 0 12px 3px; }
 .ui.is-touch .b-keys, .ui.is-touch .mb-k { display: none; }
@@ -291,6 +298,8 @@
 .ui.is-touch .tray { min-height: 54px; }
 .ui.is-touch .b-end { --tap: 44px; }
 .ui.is-touch[data-mode="build"] .hud { display: none; }
+/* 꾸미기 띠가 위에 있을 때 알림은 그 아래로(ui.js 가 띠의 아래 끝을 --build-b 로 알려 준다) */
+.ui.is-touch[data-mode="build"] .toasts-top { top: calc(var(--build-b, 76px) + 14px); left: 0; right: 0; padding: 0 12px; }
 
 /* 칸(가방·트레이) */
 .slot { position: relative; flex: none; display: grid; place-items: center; width: 48px; height: 48px; background: var(--dpine); }
@@ -620,6 +629,7 @@
 .dbg-icons { position: absolute; left: 20px; top: 20px; z-index: 99; display: flex; flex-wrap: wrap; gap: 14px; max-width: 760px; padding: 16px; }
 .dbg-icons span { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 
+/* 패널이 열려 있는 동안 달성·도감·설계도 배너는 줄에서 기다린다(ui.js). 여기 남는 것은 짧은 한 줄 알림뿐 */
 @media (min-width: 701px) {
   .ui[data-mode="panel"] .toasts-top { top: auto; bottom: 14px; flex-direction: column-reverse; }
 }
@@ -659,18 +669,20 @@
   .toasts-side { bottom: calc(var(--zone-h) + 104px); gap: 11px; }
   .ui[data-mode="panel"] .toasts-top { top: 14px; }
   .ui:not(.is-touch) .toasts-side { bottom: var(--m); }
+  /* 숨는 중: 아이템 알림을 "숨는 중" 막대 위로 */
+  .ui.hiding:not(.is-touch) .toasts-side { bottom: 98px; }
 
   /* 꾸미기: 위쪽에, 두 줄(안내 / 가구 칸) */
   .build {
     top: var(--m); bottom: auto; grid-template-columns: auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "tag side cozy end" "tray tray tray tray"; gap: 2px 8px; padding: 4px 6px 4px 8px;
+    grid-template-areas: "tag side cozy end" "tray tray tray tray" "desc desc desc desc"; gap: 2px 8px; padding: 4px 6px 4px 8px;
   }
   .b-keys { display: none; }
   .build .slot { width: 46px; height: 46px; }
   .tray { min-height: 54px; }
   .b-end { --tap: 44px; }
   .ui[data-mode="build"] .hud { display: none; }
-  .ui[data-mode="build"] .toasts-top { top: 138px; }
+  .ui[data-mode="build"] .toasts-top { top: calc(var(--build-b, 124px) + 14px); }
 
   /* 패널: 화면을 거의 채우는 시트 */
   .panel { width: calc(100% - 20px); height: calc(100% - 24px); padding: 12px 12px 14px; }
@@ -781,6 +793,8 @@
   .ui.is-touch .toasts-top { top: 78px; left: 356px; right: 84px; padding: 0; }
   .ui.is-touch[data-mode="panel"] .toasts-top { top: auto; bottom: 10px; left: 0; right: 0; padding: 0 12px; flex-direction: column-reverse; }
   .ui.is-touch .toasts-side { left: 240px; bottom: 60px; }
+  /* 숨는 중: 가운데 "숨는 중" 막대와 겹치지 않게 아이템 알림을 그 위로 올린다 */
+  .ui.is-touch.hiding .toasts-side { bottom: 104px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
