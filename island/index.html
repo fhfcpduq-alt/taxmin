@@ -17,6 +17,9 @@
   #stage { position: fixed; inset: 0; overflow: hidden; background: #1b3f6b; }
   #game { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
   #ui { position: absolute; inset: 0; pointer-events: none; }
+  /* 공유 버튼: 타이틀 화면에서만 */
+  #share-slot { position: fixed; top: 10px; right: 10px; z-index: 60; display: none; --claude-color: #f3e2bd; --claude-background: #1f4b3a; --claude-radius: 0px; --claude-font-family: 'Galmuri11', sans-serif; }
+  body[data-mode="title"] #share-slot { display: block; }
 </style>
 <link rel="stylesheet" href="css/ui.css">
 </head>
@@ -25,6 +28,7 @@
   <canvas id="game" width="320" height="180"></canvas>
   <div id="ui"></div>
 </div>
+<div id="share-slot"><claude-share></claude-share></div>
 <script src="js/core.js"></script>
 <script src="js/data.js"></script>
 <script src="js/sprites_chars.js"></script>

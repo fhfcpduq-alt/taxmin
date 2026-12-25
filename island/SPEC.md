@@ -185,3 +185,12 @@ render: G.world.render(ctx);  G.game.renderOverlay(ctx);  G.ui.renderOverlay(ctx
 `toast {text, icon}` · `sfx {name}` · `inv {id,n}` · `item:get {id,n}` · `quest:done quest` · `day:new {day,weather}` · `time:late` · `mode {mode,prev}` ·
 `placed obj` · `unplaced obj` · `home:upgrade {tier}` · `eat {id}` · `pet:fed {id}` · `fish:caught {id,size,isNew,isBest}` · `hint {text}|null` ·
 `ui:open 'cook'` · `ui:confirm {text, yes, no, onYes, onNo}` · `saved state` · `resize view` · `game:started`
+
+## 9. 통합 검수 이후 추가된 계약
+
+- `G.save()` 반환: true = 창을 닫아도 남는 곳(브라우저 저장소 또는 클라우드)에 저장됨 / false = 이번 접속 동안만 유지. `G.saveInfo = {local, cloud}`.
+- `G.adoptSave(state)`, `G.validSave(state)`, 이벤트 `save:restored`(클라우드에서 더 최근 저장을 받아옴 → 타이틀 메뉴 갱신), `save:cleared`.
+- 음량 설정은 세이브와 별도로 기기에 기억(`G.readSettings`/`G.writeSettings`, main이 변경 감지해 저장).
+- `G.view.inset = {top, bottom}`(버퍼 px): UI가 화면 가장자리를 가리는 높이. 월드 카메라는 가려지지 않은 영역의 가운데를 본다.
+- 이벤트 `pet:nudge {x, y}`: 월드가 가구 설치로 반려동물을 밀어낼 때.
+- 통계 key 추가: `petfetch`(반려동물이 사냥감을 물어 옴), `petgift`.

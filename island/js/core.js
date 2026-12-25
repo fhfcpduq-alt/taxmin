@@ -187,7 +187,9 @@
   /* ───────── 화면(view) ─────────
    * 저해상도 버퍼(buf)에 그린 뒤 정수배(scale)로 확대해서 #game 캔버스에 뿌린다.
    */
-  const V = (G.view = { w: 320, h: 180, scale: 3, buf: null, ctx: null, screen: null, sctx: null });
+  const V = (G.view = { w: 320, h: 180, scale: 3, buf: null, ctx: null, screen: null, sctx: null,
+    /* UI가 화면 아래/위를 가릴 때(꾸미기 트레이 등) 가려지는 높이(버퍼 px). 월드 카메라는 이만큼을 뺀 영역의 가운데를 본다 */
+    inset: { top: 0, bottom: 0 } });
   G.view.init = function (screenCanvas) {
     V.screen = screenCanvas;
     V.sctx = screenCanvas.getContext('2d');
@@ -297,27 +299,63 @@
       stats: {}, // 누적 통계 (G.stat 로 올림)
       quests: {}, // 완료한 수첩 항목 { id: true }
       fishdex: {}, // { fishId: {n: 마릿수, best: 최대 cm} }
-      settings: { sfx: 0.8, music: 0.6 },
+      settings: G.readSettings() || { sfx: 0.8, music: 0.6 },
       savedAt: 0,
     };
   };
 
-  /* 세이브/로드 (localStorage, 실패해도 게임은 진행) */
+  /* 세이브/로드 (localStorage + 메모리 사본. 저장소를 못 써도 게임은 진행) */
+  let memSave = null;
+  const validSave = (s) => !!(s && s.v === G.VERSION && s.player && s.pet && s.time && s.inv && s.placed && s.home);
+  G.validSave = validSave;
+  /** 저장 상태: local=이 브라우저에 영구 저장됨, cloud=클라우드 저장 사용 가능 */
+  G.saveInfo = { local: false, cloud: false };
+  /** 저장. 반환값 true = 창을 닫아도 남는 곳(브라우저 저장소 또는 클라우드)에 저장됨. false = 이번 접속 동안만 유지 */
   G.save = function () {
     if (!G.state) return false;
     G.state.savedAt = Date.now();
-    try { localStorage.setItem(G.SAVE_KEY, JSON.stringify(G.state)); } catch (e) { return false; }
+    const json = JSON.stringify(G.state);
+    memSave = json;
+    let ok = false;
+    try { localStorage.setItem(G.SAVE_KEY, json); ok = true; } catch (e) { /* 메모리 사본만 유지 */ }
+    G.saveInfo.local = ok;
     G.bus.emit('saved', G.state);
-    return true;
+    return ok || G.saveInfo.cloud;
   };
-  G.readSave = function () {
+  /* 음량 설정은 세이브와 따로 기기에 기억한다(타이틀·새 게임에도 적용) */
+  G.SETTINGS_KEY = 'campfire-island-settings-v1';
+  G.readSettings = function () {
     try {
-      const s = JSON.parse(localStorage.getItem(G.SAVE_KEY) || 'null');
-      if (s && s.v === G.VERSION && s.player && s.pet) return s;
-    } catch (e) { /* 저장소 사용 불가 */ }
+      const s = JSON.parse(localStorage.getItem(G.SETTINGS_KEY) || 'null');
+      if (s && typeof s.sfx === 'number' && typeof s.music === 'number') return { sfx: U.clamp(s.sfx, 0, 1), music: U.clamp(s.music, 0, 1) };
+    } catch (e) { /* 무시 */ }
     return null;
   };
-  G.clearSave = function () { try { localStorage.removeItem(G.SAVE_KEY); } catch (e) { /* 무시 */ } };
+  G.writeSettings = function (s) {
+    try { localStorage.setItem(G.SETTINGS_KEY, JSON.stringify({ sfx: s.sfx, music: s.music })); } catch (e) { /* 무시 */ }
+  };
+  G.readSave = function () {
+    let raw = null;
+    try { raw = localStorage.getItem(G.SAVE_KEY); } catch (e) { /* 저장소 사용 불가 */ }
+    for (const r of [raw, memSave]) {
+      if (!r) continue;
+      try { const s = JSON.parse(r); if (validSave(s)) return s; } catch (e) { /* 깨진 저장 */ }
+    }
+    return null;
+  };
+  /** 다른 곳(클라우드 등)에서 가져온 저장을 이 기기의 저장으로 받아들임 (진행 중인 G.state는 건드리지 않음) */
+  G.adoptSave = function (s) {
+    if (!validSave(s)) return false;
+    const json = JSON.stringify(s);
+    memSave = json;
+    try { localStorage.setItem(G.SAVE_KEY, json); } catch (e) { /* 무시 */ }
+    return true;
+  };
+  G.clearSave = function () {
+    memSave = null;
+    try { localStorage.removeItem(G.SAVE_KEY); } catch (e) { /* 무시 */ }
+    G.bus.emit('save:cleared');
+  };
 
   /* ───────── 인벤토리 (칸 제한 없음) ───────── */
   G.inv = {

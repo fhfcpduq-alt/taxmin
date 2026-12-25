@@ -14,11 +14,14 @@
     G.state = G.newState({ seed: (G.world && G.world.DEFAULT_SEED) || 7 });
     G.mode = 'title';
     call(G.world, 'init', G.state);
+    if (G.audio) call(G.audio, 'setVolume', G.state.settings.sfx, G.state.settings.music);
     titleCam.t = 0;
   }
   const titleCam = { t: 0 };
 
   function beginPlay(isNew) {
+    const ds = G.readSettings();
+    if (ds) G.state.settings = ds;
     call(G.world, 'init', G.state);
     call(G.game, 'init', G.state);
     if (G.audio && G.state.settings) call(G.audio, 'setVolume', G.state.settings.sfx, G.state.settings.music);
@@ -107,7 +110,13 @@
     }
   }
 
+  let lastSettings = '';
   function sendScene() {
+    if (G.state && G.state.settings) {
+      // 음량이 바뀌면 기기에 기억
+      const k = G.state.settings.sfx + '/' + G.state.settings.music;
+      if (k !== lastSettings) { if (lastSettings) G.writeSettings(G.state.settings); lastSettings = k; }
+    }
     if (!G.audio || !G.audio.setScene || !G.state) return;
     const p = G.state.player;
     const title = G.mode === 'title';
@@ -126,6 +135,66 @@
     G.audio.setScene({ night: G.time.darkness(), rain: G.state.time.weather === 'rain', fire, water, indoors, title });
   }
 
+  /* ───────── 클라우드 저장 ─────────
+   * 로그인한 사람마다 자기만 볼 수 있는 저장 칸(data/users/<id>/save)에 진행 상황을 올려 둔다.
+   * 이 기기 저장(localStorage)이 기본이고, 클라우드는 다른 기기·브라우저에서 이어하기 위한 사본.
+   * 쓸 수 없는 환경이면 조용히 건너뛴다.
+   */
+  const cloud = { ref: null, ready: false, busy: false, dirty: false, last: 0, timer: 0 };
+  async function initCloud() {
+    try {
+      if (!window.claude || !window.claude.use) return;
+      const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
+      if (!db || !user) return;
+      const uid = await user.id();
+      if (!uid) return;
+      cloud.ref = db.doc('data/users/' + uid + '/save');
+      // 확정된 답(fromCache 아님)을 받을 때까지 최대 3번 읽는다. 못 받으면 클라우드에 쓰지 않는다.
+      let snap = null;
+      for (let i = 0; i < 3; i++) {
+        snap = await cloud.ref.get();
+        if (!snap.metadata || !snap.metadata.fromCache) break;
+        snap = null;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      if (!snap) return;
+      const local = G.readSave();
+      let remote = null;
+      if (snap.exists) {
+        try { const d = snap.data(); remote = d && typeof d.json === 'string' ? JSON.parse(d.json) : null; } catch (e) { remote = null; }
+        if (!G.validSave(remote)) remote = null;
+      }
+      if (remote && (!local || (remote.savedAt || 0) > (local.savedAt || 0))) {
+        // 다른 기기에서 더 최근에 저장한 캠프 → 타이틀에 있을 때만 받아들인다
+        if (G.mode === 'title') { G.adoptSave(remote); G.bus.emit('save:restored', remote); }
+      } else if (local) {
+        cloud.dirty = true;
+      }
+      cloud.ready = true;
+      G.saveInfo.cloud = true;
+      G.bus.on('saved', () => { cloud.dirty = true; pushCloud(); });
+      G.bus.on('save:cleared', () => {
+        cloud.dirty = false;
+        if (cloud.ref) cloud.ref.delete().catch(() => {});
+      });
+      pushCloud();
+    } catch (e) { /* 클라우드 없이 진행 */ }
+  }
+  function pushCloud() {
+    if (!cloud.ready || !cloud.dirty || cloud.busy) return;
+    const wait = 20000 - (Date.now() - cloud.last);
+    if (wait > 0) {
+      if (!cloud.timer) cloud.timer = setTimeout(() => { cloud.timer = 0; pushCloud(); }, wait);
+      return;
+    }
+    const s = G.readSave();
+    if (!s) { cloud.dirty = false; return; }
+    cloud.busy = true; cloud.dirty = false; cloud.last = Date.now();
+    cloud.ref.set({ json: JSON.stringify(s), savedAt: s.savedAt || 0, day: s.time.day })
+      .catch((e) => { if (e && (e.code === 'invalid_argument' || e.code === 'revoked' || e.code === 'not_granted')) { cloud.ready = false; G.saveInfo.cloud = false; } })
+      .then(() => { cloud.busy = false; if (cloud.dirty) pushCloud(); });
+  }
+
   function unlockAudio() {
     call(G.audio, 'unlock');
   }
@@ -140,11 +209,20 @@
       if (document.hidden && G.mode !== 'title') G.save();
     });
     G.bus.on('day:new', () => { saveT = 0; });
-    // 새 버전 배포로 페이지가 다시 열려도 진행 상황 유지
+    const markMode = () => { document.body.setAttribute('data-mode', G.mode); };
+    G.bus.on('mode', markMode); markMode();
+    // 새 버전 배포로 페이지가 다시 열려도 하던 자리에서 이어서
     const hot = window.claude && window.claude.hot;
-    if (hot && hot.snapshot) {
-      try { hot.snapshot(() => (G.mode !== 'title' && G.state ? { state: G.state } : {})); } catch (e) { /* 무시 */ }
+    if (hot) {
+      const resume = (d) => {
+        if (d && G.validSave(d.state) && G.mode === 'title') { G.state = d.state; beginPlay(false); }
+      };
+      try {
+        if (hot.snapshot) hot.snapshot(() => (G.mode !== 'title' && G.state ? { state: G.state } : {}));
+        if (hot.ready) hot.ready(resume); else if (hot.data) resume(hot.data);
+      } catch (e) { /* 무시 */ }
     }
+    initCloud();
     running = true;
     last = performance.now();
     requestAnimationFrame(frame);
