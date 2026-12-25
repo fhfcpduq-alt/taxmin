@@ -51,11 +51,12 @@
     title: { night: 0, rain: false, fire: 0, water: 0.7, indoors: false, title: true },
   };
 
-  /* 효과음 하나씩 */
+  /* 효과음 하나씩 (긴 소리는 렌더 길이를 따로: howl은 2초가 넘는다) */
+  T.SFX_LEN = { howl: 3.2 };
   T.sfxAll = async function (sfxVol) {
     const out = {};
     for (const name of A._names) {
-      try { out[name] = pub(await A._debugRender(2.2, null, [{ name, t: 0.05 }], { sfx: sfxVol, music: 0 })); }
+      try { out[name] = pub(await A._debugRender(T.SFX_LEN[name] || 2.2, null, [{ name, t: 0.05 }], { sfx: sfxVol, music: 0 })); }
       catch (e) { out[name] = { error: String(e && e.message || e) }; }
     }
     return out;
@@ -78,6 +79,210 @@
     const r = await A._debugRender(0.5, null, ['nope', '', null, 42, { name: 'toString' }, { name: '__proto__' }, { name: 'constructor' }], { sfx: 1 });
     return pub(r);
   };
+  /* 별칭(계약에 없는 이름 → 기존 소리): 같은 시드로 렌더하면 원래 소리와 똑같아야 한다 */
+  T.alias = async function () {
+    const out = [];
+    for (const from in A._alias) {
+      const to = A._alias[from];
+      const a = await A._debugRender(1, null, [{ name: from, t: 0.05 }], { sfx: 0.8 });
+      const b = await A._debugRender(1, null, [{ name: to, t: 0.05 }], { sfx: 0.8 });
+      out.push({ from, to, known: A._names.indexOf(to) >= 0, played: a.played, peak: a.peak, refPeak: b.peak, rms: a.rms, refRms: b.rms });
+    }
+    return out;
+  };
+  /* 소리별 최소 간격: [이름, 두 번째 시각] → 재생 건수 */
+  T.gaps = async function () {
+    const out = {};
+    for (const [key, name, t2] of [['howl5', 'howl', 5.05], ['howl8', 'howl', 8.5], ['quack02', 'quack', 0.25], ['quack04', 'quack', 0.4]]) {
+      out[key] = (await A._debugRender(0.2, null, [{ name, t: 0.05 }, { name, t: t2 }], { sfx: 0.8 })).played;
+    }
+    return out;
+  };
+
+  /* ── 2차 확장 효과음(fuel·howl·quack·trap): 의도대로 합성됐는지 파형·스펙트럼 수치로 본다 ── */
+  const q3 = (v) => Math.round(v * 1e3) / 1e3, q5 = (v) => Math.round(v * 1e5) / 1e5;
+  function winRms(m, sr, a, b) {
+    const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(m.length, Math.floor(b * sr));
+    let s = 0;
+    for (let i = i0; i < i1; i++) s += m[i] * m[i];
+    return i1 > i0 ? Math.sqrt(s / (i1 - i0)) : 0;
+  }
+  /* 구간 [a,b]초의 평균 파워 스펙트럼(한 창 N, 절반 겹침) */
+  function spectrum(m, sr, a, b, N) {
+    N = N || 2048;
+    const pow = new Float64Array(N / 2), re = new Float32Array(N), im = new Float32Array(N);
+    const i0 = Math.max(0, Math.floor(a * sr)), i1 = Math.min(m.length, Math.floor(b * sr));
+    let frames = 0;
+    for (let s0 = i0; s0 < i1; s0 += N / 2) {
+      for (let i = 0; i < N; i++) {
+        const k = s0 + i;
+        re[i] = k < i1 ? m[k] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1))) : 0;
+        im[i] = 0;
+      }
+      fft(re, im);
+      for (let k = 0; k < N / 2; k++) pow[k] += re[k] * re[k] + im[k] * im[k];
+      frames++;
+    }
+    const hz = sr / N;
+    let total = 0;
+    for (let k = 1; k < N / 2; k++) total += pow[k];
+    return {
+      power(f0, f1) { let s = 0; for (let k = Math.max(1, Math.ceil(f0 / hz)); k < Math.min(N / 2, Math.ceil(f1 / hz)); k++) s += pow[k]; return frames ? s / frames : 0; },
+      frac(f0, f1) { let s = 0; for (let k = Math.max(1, Math.ceil(f0 / hz)); k < Math.min(N / 2, Math.ceil(f1 / hz)); k++) s += pow[k]; return total ? s / total : 0; },
+      centroid() { let s = 0; for (let k = 1; k < N / 2; k++) s += pow[k] * k * hz; return total ? s / total : 0; },
+      peakHz(f0, f1) { let bk = 0, bv = -1; for (let k = Math.max(1, Math.ceil(f0 / hz)); k < Math.min(N / 2, Math.ceil(f1 / hz)); k++) if (pow[k] > bv) { bv = pow[k]; bk = k; } return bk * hz; },
+    };
+  }
+  /* 기본 주파수 추적(정규화 자기상관, 창 46ms·이동 12ms). 반환: [[시각, Hz, 창 RMS], ...] — 창 RMS가 가장 큰 창의 25% 이상인 곳만 */
+  function pitchTrack(m, sr, lo, hi) {
+    const W = Math.round(sr * 0.046), hop = Math.round(sr * 0.012);
+    const l0 = Math.floor(sr / hi), l1 = Math.ceil(sr / lo);
+    const raw = [];
+    let maxR = 0;
+    for (let s0 = 0; s0 + W + l1 + 1 < m.length; s0 += hop) {
+      const r = winRms(m, sr, s0 / sr, (s0 + W) / sr);
+      if (r > maxR) maxR = r;
+      raw.push([s0, r]);
+    }
+    const out = [];
+    for (const [s0, r] of raw) {
+      if (r < maxR * 0.25) continue;
+      const ac = new Float64Array(l1 + 2);
+      let best = -1;
+      for (let L = l0 - 1; L <= l1 + 1; L++) {
+        let s = 0, e1 = 0, e2 = 0;
+        for (let i = 0; i < W; i++) { const x = m[s0 + i], y = m[s0 + i + L]; s += x * y; e1 += x * x; e2 += y * y; }
+        ac[L] = s / Math.sqrt(e1 * e2 || 1);
+        if (L >= l0 && L <= l1 && ac[L] > best) best = ac[L];
+      }
+      let lag = 0;
+      for (let L = l0; L <= l1; L++) { // 가장 짧은 주기의 봉우리(옥타브 아래로 잘못 잡지 않게)
+        if (ac[L] >= best * 0.93 && ac[L] >= ac[L - 1] && ac[L] >= ac[L + 1]) { lag = L; break; }
+      }
+      if (!lag) continue;
+      const a = ac[lag - 1], b = ac[lag], c = ac[lag + 1], den = a - 2 * b + c;
+      const fine = lag + (den ? (0.5 * (a - c)) / den : 0);
+      out.push([(s0 + W / 2) / sr, sr / fine, r]);
+    }
+    return out;
+  }
+  /* 20ms 창 RMS 포락선에서 "소리 덩어리" 수(피크의 15% 위, 25ms 넘게 끊기면 다른 덩어리) */
+  function syllables(m, sr, st) {
+    const w = Math.round(sr * 0.01);
+    let pk = 0;
+    const env = [];
+    for (let i = Math.floor(st.start * sr); i < Math.floor(st.end * sr); i += w) { const r = winRms(m, sr, i / sr, (i + w * 2) / sr); env.push(r); if (r > pk) pk = r; }
+    let count = 0, quiet = 99;
+    for (const r of env) {
+      if (r > pk * 0.15) { if (quiet >= 3) count++; quiet = 0; } else quiet++;
+    }
+    return count;
+  }
+  const NEW4 = ['fuel', 'howl', 'quack', 'trap'];
+  T.newSfx = async function () {
+    const T0 = 0.05, LEN = 3.2;
+    const out = { level: {}, seeds: {}, shape: {} };
+    // 1) 크기: 새 4종과 기존 소리 몇 개를 같은 길이로 렌더해 비교. act = 소리가 나는 구간만의 RMS
+    for (const name of NEW4.concat(['chop', 'hit', 'bark', 'meow', 'step'])) {
+      const row = {};
+      for (const [k, v] of [['v08', 0.8], ['v10', 1]]) {
+        const r = await A._debugRender(LEN, null, [{ name, t: T0 }], { sfx: v, samples: true });
+        let bad = 0;
+        for (let i = 0; i < r.mono.length; i++) if (!isFinite(r.mono[i])) bad++;
+        const nums = [r.peak, r.rms, r.dur, r.dc, r.low, r.mid, r.high];
+        row[k] = { peak: r.peak, rms: r.rms, act: r.start == null ? 0 : q5(winRms(r.mono, r.sr, r.start, r.end)), dur: r.dur, start: r.start, end: r.end,
+          clipped: r.clipped, played: r.played, nan: bad + nums.filter((x) => !isFinite(x)).length };
+      }
+      out.level[name] = row;
+    }
+    // 2) 난수 12종에 따른 길이·피크 범위 (quack은 한 번/두 번이 섞여 나온다)
+    for (const name of NEW4) {
+      const d = [], pk = [], syl = [];
+      for (let seed = 1; seed <= 12; seed++) {
+        const r = await A._debugRender(LEN, null, [{ name, t: T0 }], { sfx: 0.8, samples: true, seed: seed * 7919 });
+        d.push(r.dur); pk.push(r.peak);
+        if (name === 'quack') syl.push(syllables(r.mono, r.sr, r));
+      }
+      out.seeds[name] = { dur: [Math.min(...d), Math.max(...d)], peak: [Math.min(...pk), Math.max(...pk)], syl };
+    }
+    // 3) 모양
+    {
+      const r = await A._debugRender(LEN, null, [{ name: 'howl', t: T0 }], { sfx: 0.8, samples: true });
+      const tr = pitchTrack(r.mono, r.sr, 220, 800);
+      const med = (i) => { const a = tr.slice(Math.max(0, i - 2), i + 3).map((x) => x[1]).sort((x, y) => x - y); return a[a.length >> 1]; }; // 5점 중앙값으로 튀는 값 제거
+      const f = tr.map((x, i) => med(i));
+      let top = 0;
+      for (let i = 0; i < f.length; i++) if (f[i] > f[top]) top = i;
+      let up = 0, down = 0, upN = 0, downN = 0; // 봉우리 앞에서는 오르고 뒤에서는 내리는 비율
+      for (let i = 4; i < f.length; i += 4) { if (i <= top) { upN++; if (f[i] > f[i - 4]) up++; } else { downN++; if (f[i] < f[i - 4]) down++; } }
+      const sp = spectrum(r.mono, r.sr, r.start, r.end, 4096);
+      const samples = [];
+      for (let t = 0.1; t < 2.3; t += 0.2) { let b = 0; for (let i = 0; i < tr.length; i++) if (Math.abs(tr[i][0] - T0 - t) < Math.abs(tr[b][0] - T0 - t)) b = i; if (Math.abs(tr[b][0] - T0 - t) < 0.03) samples.push([q3(t), Math.round(f[b])]); }
+      out.shape.howl = {
+        frames: tr.length, f0Start: Math.round(f[0]), f0Peak: Math.round(f[top]), f0End: Math.round(f[f.length - 1]),
+        f0Min: Math.round(Math.min(...f)), f0Max: Math.round(Math.max(...f)),
+        tStart: q3(tr[0][0] - T0), tPeak: q3(tr[top][0] - T0), tEnd: q3(tr[tr.length - 1][0] - T0),
+        upRatio: q3(upN ? up / upN : 0), downRatio: q3(downN ? down / downN : 0), track: samples,
+        below1k: q5(sp.frac(0, 1000)), above1500: q5(sp.frac(1500, 30000)), above3k: q5(sp.frac(3000, 30000)), centroid: Math.round(sp.centroid()),
+        // 메아리 꼬리: 원음은 T0+2.03초에 완전히 끝난다 → 그 뒤에 남은 것은 지연된 소리뿐. 2.6초 뒤에는 아무것도 남지 않아야 한다
+        tailRms: q5(winRms(r.mono, r.sr, T0 + 2.04, T0 + 2.4)), bodyRms: q5(winRms(r.mono, r.sr, T0 + 0.6, T0 + 1.2)), afterRms: winRms(r.mono, r.sr, T0 + 2.6, LEN),
+      };
+    }
+    {
+      // 밤 숲(불에서 멀리, 풀벌레·바람·음악이 깔린 상태)에서 howl이 묻히지 않는가: 같은 시드로 howl 있을 때/없을 때의 300~600Hz 대역 파워 비교
+      const scene = { night: 1, rain: false, fire: 0.25, water: 0.12, indoors: false };
+      const mixDb = [];
+      for (const music of [0.6, 0]) {
+        const o = { sfx: 0.8, music, samples: true, seed: 11 };
+        const a = await A._debugRender(6, scene, [{ name: 'howl', t: 2.5 }], o), b = await A._debugRender(6, scene, [], o);
+        const pa = spectrum(a.mono, a.sr, 2.8, 4.3, 4096).power(300, 600), pb = spectrum(b.mono, b.sr, 2.8, 4.3, 4096).power(300, 600);
+        mixDb.push(Math.round(10 * Math.log10(pa / (pb || 1e-12)) * 10) / 10);
+        if (music) out.shape.howl.mixPeak = a.peak;
+      }
+      out.shape.howl.inMixDb = mixDb; // [음악 0.6, 음악 끔]
+    }
+    {
+      const shapes = [];
+      for (const seed of [7, 7919 * 2, 7919 * 3, 7919 * 5]) { // 한 번짜리와 두 번짜리가 모두 들어가게 여러 시드
+        const r = await A._debugRender(1.2, null, [{ name: 'quack', t: T0 }], { sfx: 0.8, samples: true, seed });
+        const sp = spectrum(r.mono, r.sr, r.start, r.end, 2048);
+        const tr = pitchTrack(r.mono, r.sr, 200, 600).map((x) => x[1]).sort((a, b) => a - b);
+        shapes.push({
+          seed, dur: r.dur, syl: syllables(r.mono, r.sr, r), f0: tr.length ? Math.round(tr[tr.length >> 1]) : 0,
+          b0_800: q3(sp.frac(0, 800)), b800_1500: q3(sp.frac(800, 1500)), b1500_3000: q3(sp.frac(1500, 3000)), b3000: q3(sp.frac(3000, 30000)),
+          peakHz: Math.round(sp.peakHz(100, 8000)), centroid: Math.round(sp.centroid()),
+        });
+      }
+      out.shape.quack = shapes;
+    }
+    {
+      const r = await A._debugRender(1.2, null, [{ name: 'trap', t: T0 }], { sfx: 0.8, samples: true });
+      let pi = 0;
+      for (let i = 0; i < r.mono.length; i++) if (Math.abs(r.mono[i]) > Math.abs(r.mono[pi])) pi = i;
+      const head = spectrum(r.mono, r.sr, r.start, r.start + 0.03, 1024), tail = spectrum(r.mono, r.sr, r.start + 0.09, r.start + 0.26, 4096);
+      out.shape.trap = {
+        dur: r.dur, attackMs: q3((pi / r.sr - r.start) * 1000), headCentroid: Math.round(head.centroid()), tailCentroid: Math.round(tail.centroid()),
+        tailPeakHz: Math.round(tail.peakHz(60, 2000)), tail100_260: q3(tail.frac(100, 260)),
+        headRms: q5(winRms(r.mono, r.sr, r.start, r.start + 0.03)), tailRms: q5(winRms(r.mono, r.sr, r.start + 0.09, r.start + 0.2)),
+      };
+    }
+    {
+      const r = await A._debugRender(1.6, null, [{ name: 'fuel', t: T0 }], { sfx: 0.8, samples: true });
+      const thunk = spectrum(r.mono, r.sr, r.start, r.start + 0.06, 2048), fire = spectrum(r.mono, r.sr, r.start + 0.15, r.start + 0.45, 2048);
+      const env = [];
+      for (let t = 0; t < 0.8; t += 0.04) env.push(q5(winRms(r.mono, r.sr, r.start + t, r.start + t + 0.04)));
+      let swellAt = 3; // 0.12초 뒤부터 가장 큰 40ms 구간
+      for (let i = 3; i < env.length; i++) if (env[i] > env[swellAt]) swellAt = i;
+      out.shape.fuel = {
+        dur: r.dur, env, thunkRms: q5(winRms(r.mono, r.sr, r.start, r.start + 0.06)), dipRms: Math.min(env[1], env[2]), swellRms: env[swellAt], swellAt: q3(swellAt * 0.04 + 0.02),
+        thunkCentroid: Math.round(thunk.centroid()), fireCentroid: Math.round(fire.centroid()), thunkBelow400: q3(thunk.frac(0, 400)),
+        fire200_2000: q3(fire.frac(200, 2000)), fireAbove2k: q3(fire.frac(2000, 30000)),
+        fireCentroidEarly: Math.round(spectrum(r.mono, r.sr, r.start + 0.1, r.start + 0.2, 2048).centroid()), fireCentroidLate: Math.round(spectrum(r.mono, r.sr, r.start + 0.3, r.start + 0.45, 2048).centroid()),
+      };
+    }
+    return out;
+  };
+
   /* 같은 소리 연타 제한 */
   T.rate = async function () {
     const one = await A._debugRender(0.6, null, [{ name: 'chop', t: 0.05 }], { sfx: 0.8 });
@@ -185,9 +390,12 @@
     const data = tap ? new Float32Array(tap.fftSize) : null;
     const t0 = performance.now();
     let frames = 0, i = 0;
+    // 2차 확장 4종 + 별칭은 순환 재생이 닿기 전에 끝날 수 있으니 따로 한 번씩 불러 본다(실제 컨텍스트에서 지연·LFO 노드가 도는지)
+    const extra = NEW4.concat(Object.keys(A._alias)), extraPlayed = [];
     await new Promise((res) => {
       const tick = () => {
         frames++;
+        if (frames % 6 === 3 && extra.length) tryIt('sfx-new', () => { const n = extra.shift(), v = A._state().voices; G.sfx(n); if (A._state().voices === v + 1) extraPlayed.push(n); });
         tryIt('update', () => A.update(0.016));
         if (frames % 15 === 0) tryIt('scene', () => A.setScene({ night: (frames % 300) / 300, rain: frames % 240 < 60, fire: 0.6, water: 0.5, indoors: frames % 400 > 300, title: false }));
         if (frames % 6 === 0) tryIt('sfx', () => { G.sfx(A._names[i++ % A._names.length]); G.sfx('nope'); G.sfx(); G.bus.emit('sfx', null); G.bus.emit('sfx', {}); });
@@ -203,7 +411,7 @@
     const hiddenState = A._state().state;
     tryIt('show', () => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); A.update(0.016); });
     await new Promise((r) => setTimeout(r, 300));
-    return { errs, before, after: A._state(), hiddenState, frames, livePeak: Math.round(peak * 1e4) / 1e4 };
+    return { errs, before, after: A._state(), hiddenState, frames, livePeak: Math.round(peak * 1e4) / 1e4, extraPlayed };
   };
 
   /* ── 스펙트로그램 접촉 시트 ── */

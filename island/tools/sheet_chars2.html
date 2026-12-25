@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>도트 A 접촉 시트 2 (사슴·오리·늑대·발자국)</title>
+<style>
+  html, body { margin: 0; background: #16352e; color: #f3e2bd; font: 11px/1.2 monospace; }
+  #head { padding: 3px 8px; font-size: 12px; height: 16px; }
+  .band { position: relative; padding: 4px 6px 0; height: 288px; box-sizing: border-box; overflow: hidden; }
+  .band h2 { position: absolute; right: 8px; top: 2px; margin: 0; font-size: 11px; opacity: .8; }
+  .col { display: inline-block; vertical-align: top; margin-right: 10px; }
+  .row { display: block; white-space: nowrap; }
+  .cell { display: inline-block; vertical-align: bottom; margin: 0 6px 0 0; }
+  .cell canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+  .cell span { display: block; font-size: 10px; white-space: nowrap; height: 12px; }
+  .dark { color: #1b1a26; }
+  .bad { color: #ff6b3a; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="head"></div>
+<div id="sheet"></div>
+<script src="../js/core.js"></script>
+<script src="../js/data.js"></script>
+<script src="../js/sprites_chars.js"></script>
+<script>
+(function () {
+  'use strict';
+  const G = window.G;
+
+  /* SPEC 10.5 "도트 A" 목록: [이름, 프레임폭, 프레임높이, 프레임 수, 앵커] */
+  const REQ = [
+    { n: 'deer_side', w: 24, h: 24, f: 4, a: 'bc' }, { n: 'deer_idle', w: 24, h: 24, f: 2, a: 'bc' },
+    { n: 'duck_side', w: 16, h: 16, f: 4, a: 'bc' }, { n: 'duck_idle', w: 16, h: 16, f: 2, a: 'bc' },
+    { n: 'wolf_side', w: 24, h: 16, f: 4, a: 'bc' }, { n: 'wolf_idle', w: 24, h: 16, f: 2, a: 'bc' },
+    { n: 'fx_track', w: 6, h: 6, f: 2, a: 'c' },
+  ];
+
+  function verify() {
+    const missing = [], wrong = [];
+    for (const r of REQ) {
+      const s = G.sprites.get(r.n);
+      if (!s) { missing.push(r.n); continue; }
+      const ax = Math.floor(r.w / 2), ay = r.a === 'bc' ? r.h : Math.floor(r.h / 2);
+      if (s.fw !== r.w || s.fh !== r.h || s.frames !== r.f || s.ax !== ax || s.ay !== ay)
+        wrong.push(r.n + ' (' + s.fw + 'x' + s.fh + ' ' + s.frames + 'f anchor ' + s.ax + ',' + s.ay + ')');
+    }
+    return { required: REQ.length, missing, wrong, lint: (G.debug && G.debug.charsLint) || [] };
+  }
+
+  const ZONES = { grass: '#6fb04a', forest: '#2f6a40', night: '#232946', sand: '#ecd9a3' };
+  const root = document.getElementById('sheet');
+
+  /** 한 칸: name의 frames(배열)를 scale배로 나란히 */
+  function cell(name, frames, scale, label, dark) {
+    const s = G.sprites.get(name);
+    const el = document.createElement('div');
+    el.className = 'cell';
+    const fw = s ? s.fw : 16, fh = s ? s.fh : 16, sep = 1;
+    const c = document.createElement('canvas');
+    c.width = frames.length * fw + (frames.length - 1) * sep; c.height = fh;
+    c.style.width = c.width * scale + 'px'; c.style.height = c.height * scale + 'px';
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = false;
+    frames.forEach((f, i) => {
+      if (s) x.drawImage(s.canvas, f * fw, 0, fw, fh, i * (fw + sep), 0, fw, fh);
+      else { x.fillStyle = '#ff00ff'; x.fillRect(i * (fw + sep), 0, fw, fh); }
+    });
+    const lab = document.createElement('span');
+    lab.textContent = label == null ? name + ' ' + frames.join(',') : label;
+    if (dark) lab.className = 'dark';
+    if (!s) lab.className = 'bad';
+    el.appendChild(c); el.appendChild(lab);
+    return el;
+  }
+  function band(z, h) {
+    const b = document.createElement('div');
+    b.className = 'band';
+    b.style.background = ZONES[z] || z;
+    if (h) b.style.height = h + 'px';
+    const t = document.createElement('h2');
+    t.textContent = z;
+    if (z === 'grass' || z === 'sand') t.className = 'dark';
+    b.appendChild(t);
+    root.appendChild(b);
+    return b;
+  }
+  function col(parent, rows) {
+    const c = document.createElement('div');
+    c.className = 'col';
+    for (const cells of rows) {
+      const r = document.createElement('div');
+      r.className = 'row';
+      cells.forEach((e) => r.appendChild(e));
+      c.appendChild(r);
+    }
+    parent.appendChild(c);
+  }
+
+  /* 기본: 풀/숲 바닥/밤 3단, 새 동물(8배)과 기존 동물을 나란히 */
+  function overview(scale) {
+    scale = scale || 8;
+    root.innerHTML = '';
+    for (const z of ['grass', 'forest', 'night']) {
+      const dk = z === 'grass';
+      const b = band(z);
+      col(b, [[cell('deer_side', [0, 1], scale, null, dk), cell('deer_idle', [1], scale, null, dk)]]);
+      col(b, [
+        [cell('wolf_side', [0, 1], scale, null, dk), cell('boar_side', [0], scale, null, dk)],
+        [cell('duck_side', [0, 1], scale, null, dk), cell('pheasant_side', [0], scale, null, dk), cell('rabbit_side', [0], scale, null, dk), cell('fx_track', [0, 1], scale, 'fx_track', dk)],
+      ]);
+    }
+    return verify();
+  }
+
+  /* 한 동물의 모든 프레임 (걷기 4 + 가만히 2), 3가지 바닥 */
+  function detail(kind, scale) {
+    root.innerHTML = '';
+    const s = G.sprites.get(kind + '_side');
+    scale = scale || (s && s.fh > 16 ? 6 : 8);
+    for (const z of ['grass', 'forest', 'night']) {
+      const dk = z === 'grass';
+      const b = band(z);
+      col(b, [[cell(kind + '_side', [0, 1, 2, 3], scale, null, dk), cell(kind + '_idle', [0, 1], scale, null, dk)]]);
+    }
+    return verify();
+  }
+
+  /* 장면: 실제 게임 배율로 기존 캐릭터·동물과 섞어 크기·화풍 비교 + 발자국 */
+  function scene(scale) {
+    scale = scale || 4;
+    root.innerHTML = '';
+    const W = 340, H = 216, bh = 72;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.style.cssText = 'display:block;image-rendering:pixelated;width:' + W * scale + 'px;height:' + H * scale + 'px';
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = false;
+    const bgs = [ZONES.grass, ZONES.forest, ZONES.sand];
+    const D = (n, px, py, f, flip) => { G.sprites.draw(x, 'shadow', px, py - 1, 0); G.sprites.draw(x, n, px, py, f || 0, flip); };
+    const Ds = (n, px, py, f, flip) => { G.sprites.draw(x, 'shadow_s', px, py - 1, 0); G.sprites.draw(x, n, px, py, f || 0, flip); };
+    bgs.forEach((bg, row) => {
+      const y = row * bh;
+      x.fillStyle = bg; x.fillRect(0, y, W, bh);
+      // 발자국 줄: 발바닥(늑대·토끼) / 발굽(사슴·멧돼지), 뒤로 갈수록 흐리게
+      for (let i = 0; i < 9; i++) {
+        G.sprites.draw(x, 'fx_track', 10 + i * 14, y + 62 + (i % 2) * 3, 0, false, 1 - i * 0.1);
+        G.sprites.draw(x, 'fx_track', 180 + i * 14, y + 62 + (i % 2) * 3, 1, false, 1 - i * 0.1);
+      }
+      D('p0_side', 16, y + 44, 0); Ds('dog0_side', 36, y + 44, 0);
+      D('deer_side', 66, y + 44, 0); D('deer_side', 96, y + 44, 1); D('deer_idle', 126, y + 44, 1, true);
+      D('boar_side', 158, y + 44, 0); D('wolf_side', 188, y + 44, 0); D('wolf_side', 216, y + 44, 1); D('wolf_idle', 246, y + 44, 1, true);
+      Ds('rabbit_side', 270, y + 44, 0); Ds('pheasant_side', 288, y + 44, 0); Ds('duck_side', 306, y + 44, 0); Ds('duck_side', 324, y + 44, 1, true);
+    });
+    // 밤 느낌: 숲 바닥 줄 위에 어둠 한 겹
+    x.fillStyle = 'rgba(20,24,56,0.55)'; x.fillRect(170, bh, W - 170, bh);
+    root.appendChild(c);
+    return verify();
+  }
+
+  window.Sheet2 = { overview, detail, scene, verify, REQ };
+  const v = overview();
+  document.getElementById('head').textContent =
+    '도트 A 접촉 시트 2 — 필요 ' + v.required + ' / 누락 ' + v.missing.length + ' / 규격 불일치 ' + v.wrong.length + ' / 격자 오류 ' + v.lint.length;
+  if (v.missing.length) console.error('[sheet2] 누락 스프라이트: ' + v.missing.join(', '));
+  if (v.wrong.length) console.error('[sheet2] 규격 불일치: ' + v.wrong.join(' | '));
+  if (v.lint.length) console.error('[sheet2] 격자 오류: ' + v.lint.join(' | '));
+  if (!v.missing.length && !v.wrong.length) console.log('[sheet2] 누락 없음, 규격 일치 (' + v.required + '개)');
+})();
+</script>
+</body>
+</html>

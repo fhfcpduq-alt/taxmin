@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>도트 B 접촉 시트 — 2차 확장</title>
+<style>
+  html, body { margin: 0; background: #16352e; color: #1b1a26; font: 11px/1.2 monospace; }
+  .zone { padding: 6px 10px 8px; }
+  .zone h2 { margin: 0 0 4px; font-size: 12px; color: #1b1a26; }
+  .grass { background: #6fb04a; }
+  .sand { background: #ecd9a3; }
+  .floor { background: #b89a66; }
+  .dark { background: #1f4b3a; }
+  .dark h2, .dark .cell span { color: #f3e2bd; }
+  .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; }
+  .cell { display: flex; flex-direction: column; align-items: center; }
+  .cell .frames { display: flex; align-items: flex-end; gap: 4px; }
+  .cell canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+  .cell span { margin-top: 2px; white-space: nowrap; }
+  .sub { flex-basis: 100%; height: 0; }
+  .pair { display: flex; align-items: flex-end; gap: 6px; padding: 0 4px; outline: 1px dashed rgba(27,26,38,0.35); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="../js/core.js"></script>
+<script src="../js/data.js"></script>
+<script src="../js/sprites_objs.js"></script>
+<script>
+(function () {
+  'use strict';
+  // 2차 확장(야생 생활)에서 새로 그린 것만 크게 본다.
+  //  node tools/shot.mjs shots/objs2-sheet.png --page tools/sheet_objs2.html --w 1500 --h 1300
+  //  구역만: --js "sheet({only:'out'|'cmp'|'in'|'icons'|'scene'|'sit', mul:2})"   검증: --js "__verify2()"
+  const root = document.getElementById('root');
+  const S = G.sprites;
+  let mul = 1;
+
+  function cell(name, parent, scale) {
+    const s = S.get(name);
+    const d = document.createElement('div'); d.className = 'cell';
+    const fr = document.createElement('div'); fr.className = 'frames';
+    if (!s) { fr.textContent = '없음!'; fr.style.color = '#f0f'; }
+    else {
+      const k = scale * mul;
+      for (let f = 0; f < s.frames; f++) {
+        const c = document.createElement('canvas'); c.width = s.fw; c.height = s.fh;
+        c.getContext('2d').drawImage(s.canvas, f * s.fw, 0, s.fw, s.fh, 0, 0, s.fw, s.fh);
+        c.style.width = s.fw * k + 'px'; c.style.height = s.fh * k + 'px';
+        fr.appendChild(c);
+      }
+    }
+    d.appendChild(fr);
+    const lab = document.createElement('span'); lab.textContent = name + (s ? ' ' + s.fw + '×' + s.fh + (s.frames > 1 ? ' ×' + s.frames : '') : '');
+    d.appendChild(lab);
+    parent.appendChild(d);
+  }
+  /** names 안의 배열은 "나란히 비교" 묶음, '|'는 줄바꿈 */
+  function zone(cls, title, names, scale) {
+    const z = document.createElement('div'); z.className = 'zone ' + cls;
+    const h = document.createElement('h2'); h.textContent = title; z.appendChild(h);
+    const r = document.createElement('div'); r.className = 'row'; z.appendChild(r);
+    for (const n of names) {
+      if (n === '|') { const s = document.createElement('div'); s.className = 'sub'; r.appendChild(s); continue; }
+      if (Array.isArray(n)) { const p = document.createElement('div'); p.className = 'pair'; for (const m of n) cell(m, p, scale); r.appendChild(p); continue; }
+      cell(n, r, scale);
+    }
+    root.appendChild(z);
+  }
+
+  const OUT = ['f_snare', 'f_smokehouse', 'f_hunting_hide', 'f_swing', 'f_log_bench'];
+  const FIRE = [['f_stone_oven', 'f_stone_oven_out'], ['f_campfire', 'f_campfire_out']];
+  const ICONS = ['i_smoked_fish', 'i_jerky', 'i_antler', 'i_rockfish', 'i_puffer', 'i_seabass', 'i_octopus', 'i_trout', 'i_eel'];
+  const FISH_ALL = Object.keys(G.FISH || {}).map((id) => 'i_' + id);
+
+  /* 게임 화면 비율(3배) 장면 — 기존 것들과 크기·색이 어울리는지 */
+  function scene() {
+    const z = document.createElement('div'); z.className = 'zone grass';
+    const c = document.createElement('canvas'); c.width = 400; c.height = 150;
+    const x = c.getContext('2d');
+    x.fillStyle = '#6fb04a'; x.fillRect(0, 0, 400, 150);
+    x.fillStyle = '#ecd9a3'; x.fillRect(0, 108, 290, 42);
+    x.fillStyle = '#b89a66'; x.fillRect(290, 0, 110, 150);
+    x.fillStyle = '#8a5a3c'; x.fillRect(290, 0, 110, 40);
+    const list = [];
+    const put = (n, px, py, f) => list.push([py, n, px, f || 0]);
+    put('tree_pine', 20, 50); put('tree_broad', 262, 60); put('home0', 60, 66);
+    put('f_smokehouse', 100, 62, 1); put('f_drying_rack', 140, 62); put('f_campfire', 186, 64, 1); put('f_campfire_out', 206, 64); put('f_log_seat', 228, 62);
+    put('f_stone_oven', 20, 98, 2); put('f_stone_oven_out', 40, 98); put('f_log_bench', 62, 98); put('f_swing', 102, 100); put('f_hunting_hide', 146, 98); put('f_hunting_hide', 166, 98, 1);
+    put('f_snare', 192, 98); put('f_snare', 212, 98, 1); put('bush', 240, 98); put('tallgrass', 258, 98); put('f_workbench', 236, 104 - 40);
+    put('bottle', 30, 132); put('shell', 60, 134); put('driftwood', 90, 136); put('bottle', 130, 140); put('crate', 160, 138); put('tree_palm', 230, 146); put('f_smokehouse', 180, 142, 0);
+    put('f_fireplace', 296, 56, 1); put('f_fireplace_out', 332, 56); put('f_antler_mount', 370, 20); put('f_picture', 384, 36);
+    put('f_log_bench', 300, 100); put('f_stool', 340, 100); put('f_chest', 372, 100);
+    list.sort((a, b) => a[0] - b[0]);
+    for (const it of list) S.draw(x, it[1], it[2], it[0], it[3]);
+    const k = 3 * mul;
+    c.style.width = 400 * k + 'px'; c.style.height = 150 * k + 'px'; c.style.imageRendering = 'pixelated';
+    z.appendChild(c); root.appendChild(z);
+  }
+
+  /* 앉은 모습 확인(도트 A의 p0_sit을 그때만 불러온다). 게임과 같이 발밑 = 칸 아래에서 7px 위, 플레이어를 가구 위에 그린다 */
+  function sitCheck() {
+    const go = () => {
+      const z = document.createElement('div'); z.className = 'zone grass';
+      const c = document.createElement('canvas'); c.width = 230; c.height = 56;
+      const x = c.getContext('2d');
+      x.fillStyle = '#6fb04a'; x.fillRect(0, 0, 230, 56);
+      const seat = (n, px, col) => { S.draw(x, n, px, 50); if (col != null && S.has('p0_sit')) S.draw(x, 'p0_sit', px + col * 16 + 8, 50 - 7); };
+      seat('f_swing', 4, null); seat('f_swing', 42, 0); seat('f_swing', 80, 1);
+      seat('f_log_bench', 120, 0); seat('f_log_bench', 158, 1); seat('f_log_seat', 196, 0);
+      c.style.width = 230 * 6 + 'px'; c.style.height = 56 * 6 + 'px'; c.style.imageRendering = 'pixelated';
+      z.appendChild(c); root.appendChild(z);
+    };
+    if (S.has('p0_sit')) return go();
+    const sc = document.createElement('script'); sc.src = '../js/sprites_chars.js'; sc.onload = go; sc.onerror = go; document.body.appendChild(sc);
+  }
+
+  window.sheet = function (o) {
+    o = o || {}; mul = o.mul || 1;
+    const only = o.only || null;
+    root.textContent = '';
+    if (o.names) { zone(o.bg || 'grass', '선택', o.names, o.scale || 8); return o.names.length; }
+    if (!only || only === 'out') zone('grass', '풀밭 — 새 야외 가구 (모든 프레임)', OUT, 6);
+    if (!only || only === 'cmp') zone('grass', '풀밭 — 불: 켜짐 ↔ 꺼짐 나란히', FIRE, 6);
+    if (only === 'out') zone('sand', '모래밭 — 새 야외 가구', OUT.concat(FIRE), 6);
+    if (!only || only === 'in') zone('sand', '모래밭 — 유리병 편지 (옆은 기존 조개·유목)', ['bottle', 'shell', 'driftwood'], 8);
+    if (!only || only === 'in') zone('floor', '실내 바닥 — 벽난로 켜짐 ↔ 꺼짐, 벽걸이, 벤치', [['f_fireplace', 'f_fireplace_out'], ['f_antler_mount', 'f_picture', 'f_shelf'], 'f_log_bench'], only ? 6 : 5);
+    if (!only || only === 'icons') zone('dark', '새 아이콘 (짙은 패널 위)', ICONS, 8);
+    if (only === 'icons') { zone('floor', '새 아이콘 (나무 패널 위)', ICONS, 8); zone('sand', '물고기 16종 한눈에 (실루엣 겹침 확인)', FISH_ALL.concat(['i_grilled_fish', 'i_smoked_fish', 'i_meat_raw', 'i_jerky']), 4); }
+    if (only === 'scene') scene();
+    if (only === 'sit') sitCheck();
+    return Object.keys(S.map).length;
+  };
+
+  /* ───── 자동 검증 ───── */
+  window.__verify2 = function () {
+    const missing = [], problems = [];
+    for (const id in G.FURN) {
+      const d = G.FURN[id], n = 'f_' + id, s = S.get(n);
+      if (!s) { missing.push(n); continue; }
+      if (s.fw !== d.w * 16) problems.push(n + ' 폭 ' + s.fw + ' (기대 ' + d.w * 16 + ')');
+      if (s.frames !== (d.frames || 1)) problems.push(n + ' 프레임 ' + s.frames + ' (기대 ' + (d.frames || 1) + ')');
+      if (d.kind === 'floor' || d.kind === 'wall') { if (s.fh !== d.h * 16) problems.push(n + ' 높이 ' + s.fh + ' (기대 ' + d.h * 16 + ')'); }
+      else if (s.fh < d.h * 16 || s.fh > d.h * 16 + 24) problems.push(n + ' 높이 ' + s.fh + ' (허용 ' + d.h * 16 + '~' + (d.h * 16 + 24) + ')');
+      if (s.ax !== 0 || s.ay !== s.fh) problems.push(n + " anchor가 'bl'이 아님");
+      if (d.kind === 'fire') {
+        const o = S.get(n + '_out');
+        if (!o) missing.push(n + '_out');
+        else {
+          if (o.fw !== s.fw || o.fh !== s.fh) problems.push(n + '_out 크기 ' + o.fw + '×' + o.fh + ' ≠ ' + s.fw + '×' + s.fh);
+          if (o.frames !== 1) problems.push(n + '_out 프레임 ' + o.frames);
+          if (o.ax !== 0 || o.ay !== o.fh) problems.push(n + "_out anchor가 'bl'이 아님");
+        }
+      }
+    }
+    for (const id in G.ITEMS) {
+      if (G.ITEMS[id].cat === 'furn' || id[0] === '@') continue;
+      const s = S.get('i_' + id);
+      if (!s) missing.push('i_' + id);
+      else if (s.fw !== 16 || s.fh !== 16 || s.frames !== 1 || s.ax || s.ay) problems.push('i_' + id + ' 16×16 tl 아님');
+    }
+    for (const id in (G.FISH || {})) if (!S.has('i_' + id)) missing.push('i_' + id);
+    for (const k in G.NODES) {
+      const nd = G.NODES[k];
+      for (const n of [nd.sprite, nd.after, nd.emptySprite]) if (n && !S.has(n)) missing.push(n);
+    }
+    const bt = S.get('bottle');
+    if (bt && (bt.fw !== 16 || bt.fh !== 16 || bt.ax !== 8 || bt.ay !== 16)) problems.push("bottle 16×16 'bc' 아님");
+    // 팔레트 밖 색 검사(그림자 rgba 제외: 완전 불투명 픽셀만)
+    const pal = new Set(Object.values(G.PAL).map((c) => c.toLowerCase()));
+    const offPal = [];
+    for (const n in S.map) {
+      const s = S.map[n];
+      if (!/^(f_|i_|bottle)/.test(n)) continue;
+      const d = s.canvas.getContext('2d').getImageData(0, 0, s.canvas.width, s.canvas.height).data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] !== 255) continue;
+        const hex = '#' + [d[i], d[i + 1], d[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+        if (!pal.has(hex)) { offPal.push(n + ' ' + hex); break; }
+      }
+    }
+    const r = { sprites: Object.keys(S.map).length, missing: [...new Set(missing)], problems, offPal };
+    if (r.missing.length || problems.length || offPal.length) console.error('[검증2] ' + JSON.stringify(r));
+    return r;
+  };
+  window.sheet();
+})();
+</script>
+</body>
+</html>

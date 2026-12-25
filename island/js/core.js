@@ -328,12 +328,12 @@
   G.readSettings = function () {
     try {
       const s = JSON.parse(localStorage.getItem(G.SETTINGS_KEY) || 'null');
-      if (s && typeof s.sfx === 'number' && typeof s.music === 'number') return { sfx: U.clamp(s.sfx, 0, 1), music: U.clamp(s.music, 0, 1) };
+      if (s && typeof s.sfx === 'number' && typeof s.music === 'number') return { sfx: U.clamp(s.sfx, 0, 1), music: U.clamp(s.music, 0, 1), peace: !!s.peace };
     } catch (e) { /* 무시 */ }
     return null;
   };
   G.writeSettings = function (s) {
-    try { localStorage.setItem(G.SETTINGS_KEY, JSON.stringify({ sfx: s.sfx, music: s.music })); } catch (e) { /* 무시 */ }
+    try { localStorage.setItem(G.SETTINGS_KEY, JSON.stringify({ sfx: s.sfx, music: s.music, peace: !!s.peace })); } catch (e) { /* 무시 */ }
   };
   G.readSave = function () {
     let raw = null;

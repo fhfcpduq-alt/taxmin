@@ -124,9 +124,12 @@
     const indoors = !title && p.map === 'home';
     let fire = 0, water = title ? 0.7 : 0;
     if (!title && G.world && p.x != null) {
-      if (G.world.nearestOfKind) {
-        const f = G.world.nearestOfKind('fire', p.x, p.y);
-        if (f) fire = U.clamp(1 - f.dist / 90, 0, 1);
+      // 타닥 소리는 켜진 불에서만 난다
+      for (const o of (G.state.placed[p.map] || [])) {
+        if (!G.fire.isLit(o)) continue;
+        const d = G.FURN[o.id];
+        const dist = Math.hypot((o.tx + d.w / 2) * 16 - p.x, (o.ty + d.h / 2) * 16 - (p.y - 6));
+        fire = Math.max(fire, U.clamp(1 - dist / 90, 0, 1));
       }
       if (!indoors && G.world.waterDist) {
         const d = G.world.waterDist(p.x, p.y);

@@ -260,9 +260,92 @@
     };
     const byType = {};
     for (let i = 0; i < n; i++) (byType[tiles[i]] = byType[tiles[i]] || []).push(i);
-    const I = { seed, noise: N, tiles, meadow, reach, dSea, door, f, byType, zones: A, bbox: { x0, y0, x1, y1 } };
+    // 연못에서 3칸 안의 칸(오리 서식지용)
+    const pondNear = new Uint8Array(n);
+    for (const i of byType[T.POND] || []) {
+      const x = i % MW, y = (i / MW) | 0;
+      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (dx * dx + dy * dy <= 9 && xx >= 0 && yy >= 0 && xx < MW && yy < MH) pondNear[yy * MW + xx] = 1;
+      }
+    }
+    const I = { seed, noise: N, tiles, meadow, reach, dSea, door, f, byType, pondNear, pondBy: {}, zones: A, bbox: { x0, y0, x1, y1 } };
     I.nodeDefs = genNodes(I);
+    I.bottleDefs = genBottles(I);
     return I;
+  }
+
+  /* ───────── 유리병 편지 4곳(시드 고정) ─────────
+   * 북쪽 해변 끝 · 동쪽 곶 · 서쪽 해변 끝 · 바위 언덕 안쪽. 캠프 문에서 18칸 이상, 서로 15칸 이상,
+   * 걸어서 갈 수 있고 다른 노드와 겹치지 않으며 나무에 가려지지 않는 칸.
+   */
+  const BOTTLE_DOOR = 18, BOTTLE_GAP = 15, BOTTLE_TOP = 48;
+  function genBottles(I) {
+    if (!G.NODES.bottle) return [];
+    const n = MW * MH, tiles = I.tiles, door = I.door, bb = I.bbox;
+    const occ = new Uint8Array(n); // 1 노드, 2 나무
+    for (const nd of I.nodeDefs) occ[nd.ty * MW + nd.tx] = nd.type.indexOf('tree_') === 0 ? 2 : 1;
+    const mx = (bb.x0 + bb.x1) / 2, my = (bb.y0 + bb.y1) / 2;
+    const doorD = (x, y) => Math.hypot(x - door.tx, y - door.ty);
+    const ok = (x, y) => {
+      if (x < 2 || y < 4 || x >= MW - 2 || y >= MH - 4) return false;
+      const i = y * MW + x, t = tiles[i];
+      if (!I.reach[i] || occ[i] || (t !== T.SAND && t !== T.GRASS && t !== T.ROCK)) return false;
+      if (doorD(x, y) < BOTTLE_DOOR) return false;
+      for (let dy = 1; dy <= 3; dy++) for (let dx = -1; dx <= 1; dx++) if (occ[(y + dy) * MW + x + dx] === 2) return false; // 나무 뒤는 피한다
+      return true;
+    };
+    // 해변 자리는 물가에서 한 칸 들어온 마른 모래를 좋아한다(파도에 떠밀려 온 느낌)
+    const shore = (i) => -Math.abs(I.dSea[i] - 2) * 0.6;
+    const slots = [
+      { name: 'north', t: T.SAND, sc: (x, y, i) => -y - Math.abs(x - mx) * 0.12 + shore(i) },
+      { name: 'east', t: T.SAND, sc: (x, y, i) => x - Math.abs(y - my) * 0.12 + shore(i) },
+      { name: 'west', t: T.SAND, sc: (x, y, i) => -x - Math.abs(y - my) * 0.12 + shore(i) },
+      { name: 'rock', t: T.ROCK, sc: (x, y, i) => -I.f.rock[i] * 2 + doorD(x, y) * 0.1 }, // 바위 지대 한가운데
+    ];
+    const cand = slots.map((s) => {
+      let l = [];
+      for (const i of I.byType[s.t] || []) {
+        const x = i % MW, y = (i / MW) | 0;
+        if (ok(x, y)) l.push({ x, y, sc: s.sc(x, y, i), dry: s.t !== T.SAND || I.dSea[i] >= 1.9 });
+      }
+      const dry = l.filter((c) => c.dry); // 파도가 닿는 물가 첫 칸은 피한다(병이 물 위에 뜬 것처럼 보임)
+      if (dry.length) l = dry;
+      l.sort((p, q) => q.sc - p.sc || p.y - q.y || p.x - q.x);
+      return l.slice(0, BOTTLE_TOP);
+    });
+    // 서로 15칸 이상 떨어지면서 순위 합이 가장 작은 조합
+    let best = null, bestSum = 1e9;
+    const pick = [];
+    const dfs = (k, sum) => {
+      if (k === slots.length) { bestSum = sum; best = pick.slice(0, k); return; }
+      const l = cand[k];
+      for (let r = 0; r < l.length && sum + r < bestSum; r++) {
+        const c = l[r];
+        let good = true;
+        for (let j = 0; j < k; j++) if (Math.hypot(c.x - pick[j].x, c.y - pick[j].y) < BOTTLE_GAP) { good = false; break; }
+        if (!good) continue;
+        pick[k] = c;
+        dfs(k + 1, sum + r);
+      }
+    };
+    dfs(0, 0);
+    if (!best) {
+      // 지형이 유난한 시드: 조건에 맞는 칸 가운데 서로 가장 먼 곳부터 고른다
+      const all = [];
+      for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if (ok(x, y)) all.push({ x, y });
+      best = [];
+      for (let k = 0; k < slots.length && all.length; k++) {
+        let bc = null, bd = -1;
+        for (const c of all) {
+          let d = doorD(c.x, c.y);
+          for (const b of best) d = Math.min(d, Math.hypot(c.x - b.x, c.y - b.y) * 1.2);
+          if (d > bd) { bd = d; bc = c; }
+        }
+        best.push(bc);
+      }
+    }
+    return best.map((c, k) => ({ type: 'bottle', tx: c.x, ty: c.y, v: k, slot: slots[k].name }));
   }
 
   /* ───────── 자원 배치(시드 고정) ───────── */
@@ -787,11 +870,23 @@
   let nodes = [], nodeGrid = [], stumps = {}, baseNode = {};
   let solidIsl = new Uint8Array(MW * MH), solidHome = new Uint8Array(1);
   const furnGrid = { island: [], home: [] };
-  let fires = [], lights = [];
+  let emitters = [], lights = []; // emitters: 현재 맵에서 빛·불티·연기를 낼 수 있는 가구 / lights: 그중 지금 켜져 있는 빛
+  let bottles = []; // 남아 있는 유리병 노드
+  const NEVER = 999999; // state.res 값: 다시 생기지 않음(respawn < 0)
   let time = 0, snapNext = true;
   let cache = null; // {seed, I}
   const key = (tx, ty) => tx + ',' + ty;
-  const LIGHT_UP = { lantern_post: 18, string_lights: 16, table_lamp: 9, fireplace: 3 }; // 불빛 중심이 가구 중심보다 얼마나 위인가(px)
+  const LIGHT_UP = { lantern_post: 18, string_lights: 16, table_lamp: 9, fireplace: 3, stone_oven: 1 }; // 불빛 중심이 가구 중심보다 얼마나 위인가(px)
+  // 불티·연기가 나오는 곳: 가구 칸의 윗변 가운데 기준 (dx, 불티 y, 연기 y, 연기 처음 크기) px. 돌 화덕은 굴뚝 끝에서 나온다
+  const FIRE_FX = { campfire: [0, 5, -3, 2], fireplace: [0, 9, 1, 2], stone_oven: [0, -12, -14, 3] };
+  const CHIMNEY = { smokehouse: [24, -26] }; // 훈제소 굴뚝 끝: 가구 칸 왼쪽 위 모서리 기준 px
+  /* 가구의 지금 모습(core의 G.furnLook). 없으면 예전 방식 */
+  function lookOf(o, def) {
+    if (typeof G.furnLook === 'function') {
+      try { const l = G.furnLook(o); if (l && l.sprite) return l; } catch (e) { /* 예전 방식으로 */ }
+    }
+    return { sprite: def.sprite, frame: null, lit: true, smoke: false };
+  }
   const mapOf = (id) => (id === 'home' ? home : islMap);
 
   function homeBox() { // 쉼터 충돌 상자(px)
@@ -826,14 +921,47 @@
       solidHome.fill(0);
       put(furnGrid.home, solidHome);
     }
-    // 불·조명 목록(현재 맵)
-    fires = []; lights = [];
+    refreshEmitters();
+  }
+  /* 불·조명·연기 후보(현재 맵). 켜짐 여부는 refreshLights가 매 프레임 다시 읽는다 */
+  function refreshEmitters() {
+    const old = emitters;
+    emitters = [];
     for (const o of state.placed[cur] || []) {
       const def = G.FURN[o.id];
-      if (!def) continue;
+      if (!def || !(def.light || def.kind === 'fire' || def.kind === 'smoker')) continue;
       const cx = (o.tx + def.w / 2) * TS, cy = (o.ty + def.h / 2) * TS;
-      if (def.kind === 'fire') fires.push({ o, def, cx, cy, e: Math.random(), s: Math.random() });
-      if (def.light) lights.push({ x: cx, y: cy - (LIGHT_UP[o.id] || 5), r: def.light, fire: def.kind === 'fire', ph: (o.tx * 7 + o.ty * 13) % 10 });
+      let em = null;
+      for (const q of old) if (q.o === o) { em = q; break; }
+      if (!em) em = { o, e: Math.random(), s: Math.random(), lv: -1, lit: false, smoke: false };
+      em.def = def; em.cx = cx; em.cy = cy; em.fire = def.kind === 'fire';
+      em.light = def.light ? { x: cx, y: cy - (LIGHT_UP[o.id] || 5), r: def.light, r0: def.light, w: 1, fire: em.fire, ph: (o.tx * 7 + o.ty * 13) % 10, o, em } : null;
+      emitters.push(em);
+    }
+    refreshLights(0);
+  }
+  /* 가구 상태(불이 꺼짐/다시 붙음, 훈제소 가동)를 읽어 켜진 빛 목록을 다시 만든다.
+   * 불빛은 뚝 끊기지 않게 짧게 잦아들고(약 0.5초), 다 잦아들면 목록에서 빠진다. */
+  function refreshLights(dt) {
+    lights.length = 0;
+    for (const em of emitters) {
+      const look = lookOf(em.o, em.def), lit = look.lit !== false;
+      if (em.lv < 0) em.lv = lit ? 1 : 0; // 처음 본 가구는 바로 제 밝기로
+      else if (lit !== em.lit && em.fire) {
+        // 불이 꺼지는 순간 연기 한 줄기, 다시 붙는 순간 불티
+        const q = FIRE_FX[em.o.id] || FIRE_FX.campfire, fy = em.o.ty * TS;
+        if (lit) for (let k = 0; k < 5; k++) fx.spawn('ember', em.cx + q[0] + U.rand(-3, 3), fy + q[1], { n: 1 });
+        else if (cur === 'island') for (let k = 0; k < 3; k++) fx.spawn('smoke', em.cx + q[0] + U.rand(-2, 2), fy + q[2] - k * 3, { n: 1 });
+      }
+      em.lit = lit; em.smoke = !!look.smoke;
+      em.lv = lit ? Math.min(1, em.lv + dt * 2.2) : Math.max(0, em.lv - dt * 2.2);
+      const l = em.light;
+      if (!l || (!lit && em.lv <= 0.02)) continue;
+      // 장작이 한 시간 아래로 남으면 불빛이 조금 작아진다
+      let low = 1;
+      if (em.fire && G.fire && typeof G.fire.hours === 'function') low = 0.74 + 0.26 * U.clamp(G.fire.hours(em.o), 0, 1);
+      l.r = l.r0 * low * (0.55 + 0.45 * em.lv); l.w = em.lv;
+      lights.push(l);
     }
   }
   function refreshAll() { refreshFurn('island'); if (home) refreshFurn('home'); refreshSolid(); }
@@ -863,16 +991,18 @@
     if (st.player.x == null || st.player.y == null) { st.player.x = hm.tx * TS + 8; st.player.y = (hm.ty + 2) * TS + 12; st.player.map = 'island'; }
     if (st.pet.x == null || st.pet.y == null) { st.pet.x = st.player.x + 15; st.pet.y = st.player.y + 3; }
     // 노드 복원
-    nodes = []; nodeGrid = new Array(MW * MH).fill(null); stumps = {}; baseNode = {};
+    nodes = []; nodeGrid = new Array(MW * MH).fill(null); stumps = {}; baseNode = {}; bottles = [];
     for (const b of isl.nodeDefs) {
       baseNode[key(b.tx, b.ty)] = b;
       addNode(b.type, b.tx, b.ty, b.v);
     }
+    for (const b of isl.bottleDefs || []) baseNode[key(b.tx, b.ty)] = b; // 유리병은 아래에서 따로 놓는다
     const day = st.time.day;
     for (const k in st.res) {
       if (k === '_c') continue;
       const b = baseNode[k];
       if (!b) { delete st.res[k]; continue; }
+      if (b.type === 'bottle') continue;
       const nd = nodeGrid[b.ty * MW + b.tx];
       if (nd) applyHarvest(nd);
     }
@@ -884,6 +1014,17 @@
       return true;
     });
     void day;
+    // 유리병 편지: 아직 줍지 않은 것만. 옛 저장에도 나타나도록 다른 노드·상자 뒤에 놓고, 그 자리에 가구가 있으면 옆 빈칸으로
+    refreshFurn('island');
+    hbox = homeBox();
+    for (const b of isl.bottleDefs || []) {
+      const k = key(b.tx, b.ty);
+      if (st.res[k]) continue; // 이미 주운 병은 다시 생기지 않는다
+      const p = bottleSpot(b.tx, b.ty);
+      if (!p) continue;
+      const nd = addNode('bottle', p[0], p[1], b.v);
+      if (nd) { nd.bk = k; nd.sp = 0.4 + b.v * 0.37; bottles.push(nd); }
+    }
     W.nodes = nodes;
     home = buildHome();
     cur = st.player.map === 'home' ? 'home' : 'island';
@@ -907,6 +1048,30 @@
     const i = nodes.indexOf(nd);
     if (i >= 0) nodes.splice(i, 1);
     if (nodeGrid[nd.ty * MW + nd.tx] === nd) nodeGrid[nd.ty * MW + nd.tx] = null;
+    const b = bottles.indexOf(nd);
+    if (b >= 0) bottles.splice(b, 1);
+  }
+  /* 유리병을 놓을 칸: 제자리가 비었으면 그대로, 가구·상자가 차지했으면 가장 가까운 빈칸(다시 자랄 자원 자리는 피함) */
+  function bottleSpot(tx, ty) {
+    const free = (x, y, moved) => {
+      if (x < 1 || y < 1 || x >= MW - 1 || y >= MH - 1) return false;
+      const i = y * MW + x, t = isl.tiles[i];
+      if ((t !== T.SAND && t !== T.GRASS && t !== T.ROCK) || !isl.reach[i]) return false;
+      if (nodeGrid[i] || stumps[key(x, y)] || furnGrid.island[i] || inHomeRect(x, y)) return false;
+      if (x === state.home.tx && y === state.home.ty) return false;
+      return !(moved && baseNode[key(x, y)]);
+    };
+    if (free(tx, ty, false)) return [tx, ty];
+    for (let r = 1; r <= 6; r++) {
+      let best = null, bd = 1e9;
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r || !free(tx + dx, ty + dy, true)) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = [tx + dx, ty + dy]; }
+      }
+      if (best) return best;
+    }
+    return null;
   }
   /* 채집된 상태로 만든다(상태 기록은 호출자) */
   function applyHarvest(nd) {
@@ -1056,10 +1221,17 @@
     if (sy > 0) ty = Math.ceil((py - 4) / TS); else if (sy < 0) ty = Math.floor((py - 2 * PR) / TS) - 1;
     return { tx, ty };
   };
-  W.spawnPoint = function (habitatKeys, avoidPx, minDist) {
+  /* opts.nearPond: 연못(POND) 타일에서 3칸 안의 지점만 (없으면 null) */
+  W.spawnPoint = function (habitatKeys, avoidPx, minDist, opts) {
     if (!isl) return null;
+    const pond = !!(opts && opts.nearPond);
     const pool = [];
-    for (const k of habitatKeys || ['GRASS']) { const l = isl.byType[T[k]]; if (l && l.length) pool.push(l); }
+    for (const k of habitatKeys || ['GRASS']) {
+      const t = T[k];
+      let l = isl.byType[t];
+      if (pond && l) l = isl.pondBy[t] || (isl.pondBy[t] = l.filter((i) => isl.pondNear[i]));
+      if (l && l.length) pool.push(l);
+    }
     if (!pool.length) return null;
     for (let tries = 0; tries < 90; tries++) {
       const l = pool[(Math.random() * pool.length) | 0], i = l[(Math.random() * l.length) | 0];
@@ -1088,22 +1260,25 @@
     else if (t === 'rock' || t === 'ore') { fx.spawn('stonechip', x, y - 2, { n: 3 }); fx.spawn('dust', x, y + 4, { n: 1 }); }
     else if (t === 'bush_berry' || t === 'tallgrass' || t === 'flower') fx.spawn('leaf', x, y - 2, { n: 2, spread: 5 });
     else if (t === 'crate') fx.spawn('chip', x, y, { n: 3 });
+    else if (t === 'bottle') fx.spawn('sparkle', x, y - 2, { n: 1 });
     else fx.spawn('dust', x, y + 3, { n: 1 });
   };
   W.harvestNode = function (nd) {
     if (!nd || !state) return;
-    const def = G.NODES[nd.type], k = key(nd.tx, nd.ty);
+    const def = G.NODES[nd.type], k = nd.bk || key(nd.tx, nd.ty); // 유리병은 옆 칸으로 옮겨졌어도 제자리 열쇠로 기록
     const x = nd.tx * TS + 8, y = nd.ty * TS + 8;
     if (nd.type === 'crate') {
       state.res._c = (state.res._c || []).filter((p) => !(p[0] === nd.tx && p[1] === nd.ty));
       removeNode(nd);
       fx.spawn('puff', x, y, { n: 1 }); fx.spawn('chip', x, y, { n: 4 });
     } else {
-      if (baseNode[k]) state.res[k] = state.time.day + Math.max(1, def.respawn | 0);
+      // respawn < 0 (유리병 편지): 다시 생기지 않는 표시로 영구 기록
+      if (baseNode[k]) state.res[k] = def.respawn < 0 ? NEVER : state.time.day + Math.max(1, def.respawn | 0);
       applyHarvest(nd);
       if (nd.tree) { fx.spawn('leaf', x, y - 20, { n: 7, spread: 14 }); if (!def.keep) { fx.spawn('puff', x, y - 4, { n: 1 }); shakeAmt = Math.max(shakeAmt, 1.5); } }
       else if (nd.type === 'rock' || nd.type === 'ore') { fx.spawn('stonechip', x, y, { n: 6 }); fx.spawn('puff', x, y, { n: 1 }); }
       else if (def.keep || nd.type === 'tallgrass' || nd.type === 'flower') fx.spawn('leaf', x, y - 2, { n: 4, spread: 6 });
+      else if (nd.type === 'bottle') fx.spawn('sparkle', x, y - 3, { n: 5, spread: 8 });
       else fx.spawn('dust', x, y + 2, { n: 2 });
     }
     refreshSolid();
@@ -1127,6 +1302,7 @@
       const b = baseNode[k];
       if (!b) { delete state.res[k]; continue; }
       const def = G.NODES[b.type], i = b.ty * MW + b.tx, live = nodeGrid[i];
+      if (def.respawn < 0) continue; // 한 번 주우면 끝(유리병 편지)
       if (live && live.type === b.type) { live.empty = false; live.hp = def.hp; delete state.res[k]; continue; }
       if (live || tileBusy(b.tx, b.ty, def.solid)) continue; // 미룸
       delete stumps[k];
@@ -1342,6 +1518,8 @@
         }
         if (opts.vx != null) p.vx = opts.vx; if (opts.vy != null) p.vy = opts.vy;
         if (opts.life != null) p.life = opts.life;
+        if (opts.sz != null) p.sz = opts.sz; // 연기: 처음 크기(3이면 굴뚝 끝에서부터 보인다)
+        if (opts.al != null) p.al = opts.al; // 연기: 짙기
         if (type === 'splash' && !p.spr && k === 0 && n === 1) { for (let j = 0; j < 4; j++) fx.spawn('splash', x, y, { n: 2 }); return; }
         p.max = p.life;
         parts.push(p);
@@ -1377,8 +1555,8 @@
       ctx.fillStyle = p.col;
       switch (p.t) {
         case 'smoke': {
-          const r = 1 + ((age * 4) | 0);
-          ctx.globalAlpha = 0.34 * (1 - age);
+          const r = Math.max(1, p.sz - 1) + ((age * 4) | 0);
+          ctx.globalAlpha = (p.al || 0.34) * (1 - age);
           ctx.fillRect(x - r, y - r + 1, r * 2, r * 2 - 2); ctx.fillRect(x - r + 1, y - r, r * 2 - 2, r * 2);
           ctx.globalAlpha = 1;
           break;
@@ -1623,12 +1801,33 @@
     applyCam();
     if (shakeAmt > 0) shakeAmt = Math.max(0, shakeAmt - dt * 9);
     for (const nd of nodes) if (nd.sh > 0) nd.sh = Math.max(0, nd.sh - dt);
-    // 불: 불티와 연기
-    for (const f of fires) {
-      f.e -= dt; f.s -= dt;
-      const fy = f.o.ty * TS + (f.def.w > 1 ? 9 : 5);
-      if (f.e <= 0) { f.e = U.rand(0.1, 0.32); fx.spawn('ember', f.cx + U.rand(-3, 3), fy, { n: 1 }); }
-      if (f.s <= 0) { f.s = U.rand(0.35, 0.6); if (cur === 'island') fx.spawn('smoke', f.cx + U.rand(-2, 2), fy - 8, { n: 1 }); }
+    // 불: 켜진 불만 불티와 연기 · 가동 중인 훈제소는 굴뚝에서 옅은 연기
+    refreshLights(dt);
+    for (const em of emitters) {
+      if (em.fire) {
+        if (!em.lit) continue;
+        em.e -= dt; em.s -= dt;
+        const q = FIRE_FX[em.o.id] || FIRE_FX.campfire, x = em.cx + q[0], fy = em.o.ty * TS;
+        if (em.e <= 0) { em.e = U.rand(0.1, 0.32); fx.spawn('ember', x + U.rand(-3, 3), fy + q[1], { n: 1 }); }
+        if (em.s <= 0) { em.s = U.rand(0.35, 0.6); if (cur === 'island') fx.spawn('smoke', x + U.rand(-2, 2), fy + q[2], { n: 1, sz: q[3] }); }
+      } else if (em.smoke) {
+        em.s -= dt;
+        if (em.s <= 0) {
+          em.s = U.rand(0.28, 0.5);
+          const c = CHIMNEY[em.o.id] || [em.def.w * 8, -20];
+          fx.spawn('smoke', em.o.tx * TS + c[0] + U.rand(-1, 1), em.o.ty * TS + c[1], { n: 1, life: U.rand(2.0, 2.9), sz: 3, al: 0.4 });
+        }
+      }
+    }
+    // 유리병 편지: 멀리서도 눈에 띄게 가끔 반짝
+    if (cur === 'island') {
+      for (const b of bottles) {
+        b.sp -= dt;
+        if (b.sp > 0) continue;
+        b.sp = U.rand(0.9, 2.1);
+        const x = b.tx * TS + 8, y = b.ty * TS + 8;
+        if (x > W.cam.x - 24 && x < W.cam.x + G.view.w + 24 && y > W.cam.y - 24 && y < W.cam.y + G.view.h + 24) fx.spawn('sparkle', x + U.rand(-5, 5), y + U.rand(-7, 1), { n: 1 });
+      }
     }
     updateParts(dt);
     if (cur === 'island') updateAmbient(dt);
@@ -1663,9 +1862,12 @@
   }
   function drawStump(ctx, s) { G.sprites.draw(ctx, s.sprite, s.tx * TS + 8, s.ty * TS + 16, 0); }
   function drawFurn(ctx, o) {
-    const def = G.FURN[o.id];
-    const fr = def.frames ? ((time * 7 + o.tx * 1.7) | 0) % def.frames : 0;
-    G.sprites.draw(ctx, def.sprite, o.tx * TS, (o.ty + def.h) * TS, fr);
+    // 상태별 모습(꺼진 불·덫·훈제소·은신처): frame이 null이면 애니메이션, 숫자면 그 프레임 고정
+    const def = G.FURN[o.id], look = lookOf(o, def);
+    let fr = 0;
+    if (look.frame == null) { if (def.frames) fr = ((time * (def.kind === 'smoker' ? 3 : 7) + o.tx * 1.7) | 0) % def.frames; }
+    else fr = look.frame | 0;
+    G.sprites.draw(ctx, look.sprite, o.tx * TS, (o.ty + def.h) * TS, fr);
   }
   function drawHome(ctx) {
     const hm = G.HOMES[U.clamp(state.home.tier | 0, 0, G.HOMES.length - 1)];
@@ -1681,8 +1883,10 @@
     const ls = [];
     for (const l of lights) {
       const fl = l.fire ? 1 + 0.05 * Math.sin(time * 11 + l.ph) + 0.03 * Math.sin(time * 23 + l.ph * 2) : 1 + 0.015 * Math.sin(time * 3 + l.ph);
-      ls.push({ x: l.x - camX, y: l.y - camY, r: l.r * fl, w: l.fire ? 1 : 0.75 });
+      ls.push({ x: l.x - camX, y: l.y - camY, r: l.r * fl, w: (l.fire ? 1 : 0.75) * l.w });
     }
+    // 유리병은 밤에도 달빛에 살짝 반짝인다(따뜻한 글로우 없음)
+    if (!indoors && dk > 0.2) for (const b of bottles) ls.push({ x: b.tx * TS + 8 - camX, y: b.ty * TS + 10 - camY, r: 15, w: 0.42, cold: true });
     const p = state.player;
     if (G.mode !== 'title' && p.x != null && (p.map || 'island') === cur && G.inv.has('handlamp')) ls.push({ x: p.x - camX, y: p.y - 9 - camY, r: 56, w: 0.7 });
     if (!indoors) ls.push({ x: state.home.tx * TS + 8 - camX, y: state.home.ty * TS - 9 - camY, r: 30, w: 0.5 });
@@ -1708,7 +1912,7 @@
     ctx.globalCompositeOperation = 'lighter';
     for (const l of ls) {
       if (l.x < -l.r || l.y < -l.r || l.x > vw + l.r || l.y > vh + l.r) continue;
-      if (l.w < 0.6 && dk < 0.2) continue;
+      if (l.cold || (l.w < 0.6 && dk < 0.2)) continue;
       const r = l.r * 0.8, g = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, r);
       g.addColorStop(0, 'rgba(255,150,58,' + (ga * l.w).toFixed(3) + ')'); g.addColorStop(0.5, 'rgba(255,120,40,' + (ga * 0.45 * l.w).toFixed(3) + ')'); g.addColorStop(1, 'rgba(255,100,30,0)');
       ctx.fillStyle = g;
@@ -1789,7 +1993,7 @@
         if (isl.meadow[i]) { x.fillStyle = PAL.lgreen; x.fillRect((i % MW) * TS + 4, ((i / MW) | 0) * TS + 4, 8, 8); }
         if (WALK[isl.tiles[i]] && !isl.reach[i]) { x.fillStyle = PAL.red; x.fillRect((i % MW) * TS + 6, ((i / MW) | 0) * TS + 6, 4, 4); }
       }
-      const nc = { tree_pine: 'pine', tree_broad: 'mgreen', tree_palm: 'orange', rock: 'ddstone', ore: 'red', bush_berry: 'purple', mushroom: 'brown', flower: 'pink', tallgrass: 'lyellow', branch: 'bark', pebble: 'white', driftwood: 'dbrown', shell: 'lblue', crate: 'yellow' };
+      const nc = { tree_pine: 'pine', tree_broad: 'mgreen', tree_palm: 'orange', rock: 'ddstone', ore: 'red', bush_berry: 'purple', mushroom: 'brown', flower: 'pink', tallgrass: 'lyellow', branch: 'bark', pebble: 'white', driftwood: 'dbrown', shell: 'lblue', crate: 'yellow', bottle: 'ember' };
       for (const nd of nodes) { x.fillStyle = PAL[nc[nd.type]] || '#f0f'; x.fillRect(nd.tx * TS + 4, nd.ty * TS + 4, 8, 8); }
       x.fillStyle = PAL.ember; x.fillRect(hbox.x0, hbox.y0, hbox.x1 - hbox.x0, hbox.y1 - hbox.y0);
       x.fillStyle = PAL.white; x.fillRect(state.home.tx * TS + 3, state.home.ty * TS + 3, 10, 10);
@@ -1802,6 +2006,13 @@
       ds.sort((p, q) => p[0] - q[0]);
       for (const d of ds) d[1]();
     }
+    if (mode === 'tiles' || mode === 'bottles') { // 유리병 위치를 고리로 표시
+      for (const b of bottles) {
+        const bx = b.tx * TS + 8, by = b.ty * TS + 8;
+        x.fillStyle = PAL.white; x.fillRect(bx - 14, by - 14, 28, 3); x.fillRect(bx - 14, by + 11, 28, 3); x.fillRect(bx - 14, by - 14, 3, 28); x.fillRect(bx + 11, by - 14, 3, 28);
+        x.fillStyle = PAL.red; x.fillRect(bx - 13, by - 13, 26, 1); x.fillRect(bx - 13, by + 12, 26, 1); x.fillRect(bx - 13, by - 13, 1, 26); x.fillRect(bx + 12, by - 13, 1, 26);
+      }
+    }
     if (show) {
       let el = document.getElementById('world-overview');
       if (!el) { el = document.createElement('canvas'); el.id = 'world-overview'; document.body.appendChild(el); }
@@ -1811,5 +2022,41 @@
       el.getContext('2d').drawImage(cv, 0, 0);
     }
     return cv;
+  };
+
+  /* 불이 꺼지거나 다시 붙을 때, 훈제소 상태가 바뀔 때 빛·파티클 목록을 곧바로 고친다
+   * (이벤트 없이 상태만 바뀌어도 update가 매 프레임 다시 읽는다) */
+  for (const ev of ['fire:out', 'fire:fed', 'smoke:change', 'smoke:done', 'placed', 'unplaced']) {
+    G.bus.on(ev, () => { if (state && isl && W.map) { try { refreshEmitters(); } catch (e) { console.error('[world:' + ev + ']', e); } } });
+  }
+
+  /* ═════════ 디버그 훅 ═════════ */
+  G.debug = G.debug || {};
+  const D = (G.debug.world = G.debug.world || {});
+  /** 남아 있는 유리병 좌표 [{tx, ty}] */
+  D.bottles = function () { return bottles.map((b) => ({ tx: b.tx, ty: b.ty })); };
+  /** 시드로 정해진 유리병 4곳(주웠는지와 무관) [{tx, ty, slot}] */
+  D.bottleSites = function () { return ((isl && isl.bottleDefs) || []).map((b) => ({ tx: b.tx, ty: b.ty, slot: b.slot })); };
+  /** 지금 켜져 있는 가구 빛 [{id, tx, ty, x, y, r}] (현재 맵). 상태를 그 자리에서 다시 읽는다.
+   *  방금 꺼져서 잦아드는 중(약 0.5초)인 불빛은 넣지 않는다 */
+  D.lights = function () {
+    if (!state || !isl) return [];
+    refreshLights(0);
+    return lights.filter((l) => l.em.lit).map((l) => ({ id: l.o.id, tx: l.o.tx, ty: l.o.ty, x: l.x, y: l.y, r: Math.round(l.r0) }));
+  };
+  /** 문에서 걸어서(단단한 노드·가구·쉼터를 피해) 그 칸에 갈 수 있나 */
+  D.reachable = function (tx, ty) {
+    if (!state || !isl) return false;
+    const seen = new Uint8Array(MW * MH), q = [state.home.ty * MW + state.home.tx];
+    seen[q[0]] = 1;
+    for (let h = 0; h < q.length; h++) {
+      const i = q[h];
+      if (i === ty * MW + tx) return true;
+      for (const j of [i - 1, i + 1, i - MW, i + MW]) {
+        if (j < 0 || j >= MW * MH || seen[j] || !WALK[isl.tiles[j]] || solidIsl[j] || inHomeRect(j % MW, (j / MW) | 0)) continue;
+        seen[j] = 1; q.push(j);
+      }
+    }
+    return false;
   };
 })();

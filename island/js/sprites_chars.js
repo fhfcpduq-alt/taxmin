@@ -1039,4 +1039,159 @@
   }
   shadow('shadow', 16, 6, [[4, 11], [2, 13], [1, 14], [1, 14], [2, 13], [4, 11]]);
   shadow('shadow_s', 10, 4, [[2, 7], [0, 9], [0, 9], [2, 7]]);
+
+  /* ═════════ 2차 확장: 사슴·오리·늑대·발자국 (SPEC 10.5) ═════════ */
+  // 사슴 (24×24) — F/f/g 털, w 흰 반점·엉덩이, W 배·턱, a/A 뿔(가늘게: 바깥쪽 외곽선만 손으로 찍음), E 귀, p 귀 안쪽, e 눈, n 코, k 발굽
+  const DEER = [
+    '...............o.o..o...',
+    '..............oa.a..ao..',
+    '...............oaa.ao...',
+    '................oa.ao...',
+    '.................A.A....',
+    '............EE.FFFFf....',
+    '............EpEFFFfff...',
+    '.............EFffefff...',
+    '..............fffeffffn.',
+    '..............FfffgWWW..',
+    '.............Fffg.......',
+    '............Fffg........',
+    '..FFFFFFFFFFFffg........',
+    '.wFfwfffwffffffg........',
+    '.wwfffwfffwffffg........',
+    '..wgffffwffffffg........',
+    '....ggWWWWWgggfg........',
+    '...gf.g.....gf.g........',
+    '....f.g......f.g........',
+    '...f.g.......f.g........',
+    '...f.g.......f.g........',
+    '...f.g.......f.g........',
+    '...k.k.......k.k........',
+    E24,
+  ];
+  const DEER_LG = { F: 'tan', f: 'brown', g: 'dbrown', w: 'white', W: 'cream', a: 'cream', A: 'khaki', E: 'brown', p: 'pink', e: 'ink', n: 'ink', k: 'bark' };
+  const DEER_OPT = { w: 24, h: 24, soft: 'aA' };
+  mk('deer_side', [
+    DEER,
+    // 뒷다리(가까운 쪽) 뒤로, 앞다리(가까운 쪽) 앞으로 — 몸이 1px 내려앉는다
+    rep(shift(DEER, 0, 1), {
+      18: '...gf.g.....gf.g........',
+      19: '...f...g....g.f.........',
+      20: '..f....g...g...f........',
+      21: '..f.....g..g...f........',
+      22: '..k.....k..k....k.......',
+      23: E24,
+    }),
+    DEER,
+    rep(shift(DEER, 0, 1), {
+      18: '...gf.g.....gf.g........',
+      19: '...g.f......f...g.......',
+      20: '..g...f.....f...g.......',
+      21: '..g...f....f.....g......',
+      22: '..k....k...k.....k......',
+      23: E24,
+    }),
+  ], DEER_LG, DEER_OPT);
+  // 가만히: 귀를 쫑긋 세우고 흰 꼬리를 든다
+  mk('deer_idle', [DEER, rep(DEER, {
+    4: '.............E...A.A....',
+    5: '.............EpFFFFf....',
+    6: '.............EEFFFfff...',
+    7: '..............Fffefff...',
+    11: '.w..........Fffg........',
+    12: '.wFFFFFFFFFFFffg........',
+  })], DEER_LG, DEER_OPT);
+
+  // 청둥오리 (16×16) — G/H/g 초록 머리, Y/y 부리, w 목 고리·배, b/B 가슴, L/s/d 몸, u 날개 파란 깃, k 꽁지, O 발
+  const DUCK = [
+    E16, E16, E16,
+    '.........HGG....',
+    '........HGGGg...',
+    '........GGGegYY.',
+    '........gGGggyy.',
+    '.........wwww...',
+    '..k......bbbB...',
+    '.kkSSSSSbbbbbB..',
+    '..dLLLLsssbbbB..',
+    '..dsLuussssbb...',
+    '...ddsssswwww...',
+    '.......O..O.....',
+    '......OO.OO.....',
+    E16,
+  ];
+  const DUCK_LG = { G: 'mgreen', H: 'green', g: 'dgreen', e: 'ink', Y: 'yellow', y: 'orange', w: 'white', b: 'brown', B: 'dbrown', S: 'lstone', L: 'lstone', s: 'stone', d: 'dstone', u: 'blue', k: 'ddstone', O: 'orange' };
+  const DUCK_OPT = { w: 16, h: 16 };
+  mk('duck_side', [
+    DUCK,
+    rep(DUCK, { 8: '.kk......bbbB...', 9: '..kSSSSSbbbbbB..', 13: '......O....O....', 14: '.....OO...OO....' }),
+    DUCK,
+    rep(shift(DUCK, 0, 1), { 14: '.......OO.O.....', 15: E16 }),
+  ], DUCK_LG, DUCK_OPT);
+  // 가만히: 고개를 까딱 숙이고 꽁지를 턴다
+  mk('duck_idle', [DUCK, rep(DUCK, {
+    3: E16,
+    4: '.........HGG....',
+    5: '........HGGGg...',
+    6: '........GGGegYY.',
+    7: '........wGGggyy.',
+    8: '.kk......bbbB...',
+    9: '..kSSSSSbbbbbB..',
+  })], DUCK_LG, DUCK_OPT);
+
+  // 늑대 (24×16) — F/f/g 털, d 등줄기, w 주둥이·가슴·발, E 귀, y 눈, n 코, t/T 처진 꼬리
+  const WOLF = [
+    E24,
+    '................E..E....',
+    '...............EE.EE....',
+    '..............FFFFFFf...',
+    '.......ddddd.FFFffyff...',
+    '..dddddFFFFFdFFfffffffn.',
+    '.ttFFFFfffffffffffgwww..',
+    '.ttfffffffffffffgww.....',
+    '.tt.fffffffffffgwww.....',
+    '.tt.gffffffffffgww......',
+    '.tt..gffgggggffgg.......',
+    '.tT..gf.g....gf.g.......',
+    '..T..gf.g....gf.g.......',
+    '.....gf.g....gf.g.......',
+    '.....ww.g....ww.g.......',
+    E24,
+  ];
+  const WOLF_LG = { F: 'stone', f: 'dstone', g: 'ddstone', d: 'ddstone', w: 'lstone', E: 'ddstone', y: 'glow', n: 'ink', t: 'stone', T: 'ddstone' };
+  const WOLF_OPT = { w: 24, h: 16 };
+  mk('wolf_side', [
+    WOLF,
+    rep(WOLF, { 12: '....gf...g..g..gf.......', 13: '...gf....g..g...gf......', 14: '...ww.....g.g...ww......' }),
+    WOLF,
+    rep(WOLF, { 12: '......gfg.....gfg.......', 13: '......gfg.....gfg.......', 14: '......wwg.....wwg.......' }),
+  ], WOLF_LG, WOLF_OPT);
+  // 가만히: 귀를 기울이고 꼬리 끝을 살짝 흔든다
+  mk('wolf_idle', [WOLF, rep(WOLF, {
+    1: '...............E..E.....',
+    11: '.Tt..gf.g....gf.g.......',
+    12: '.T...gf.g....gf.g.......',
+  })], WOLF_LG, WOLF_OPT);
+
+  // 발자국 (6×6, 가운데 앵커): 0 발바닥 / 1 발굽. 팔레트 bark를 반투명으로 찍는다
+  const palA = (key, a) => {
+    const h = G.PAL[key];
+    return 'rgba(' + parseInt(h.slice(1, 3), 16) + ',' + parseInt(h.slice(3, 5), 16) + ',' + parseInt(h.slice(5, 7), 16) + ',' + a + ')';
+  };
+  mk('fx_track', [
+    [
+      'x.xx.x',
+      'x.xx.x',
+      '......',
+      '.xXXx.',
+      'xXXXXx',
+      '.xxxx.',
+    ],
+    [
+      '..x.x.',
+      '.xX.Xx',
+      '.xX.Xx',
+      '.xx.xx',
+      '.x...x',
+      '......',
+    ],
+  ], { x: palA('bark', 0.55), X: palA('bark', 0.75) }, { anchor: 'c', ol: false });
 })();

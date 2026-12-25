@@ -1,5 +1,5 @@
 /* 모닥불 섬 — ui.js
- * UI 섹터: 타이틀·새 게임 흐름, HUD, 토스트, 패널(가방·제작·요리·수첩·설정),
+ * UI 섹터: 타이틀·새 게임 흐름, HUD, 토스트, 패널(가방·제작·요리·훈제·수첩·설정),
  * 확인 대화상자, 꾸미기 모드, 터치 조작, 화면 전환 페이드.
  * 규칙(인벤토리·제작·먹기 등)은 core 의 API 를 호출만 한다. 모양은 css/ui.css.
  */
@@ -240,6 +240,36 @@
       'tkkkkkkt',
       'tttttttt',
     ],
+    // 훈제(연기가 오르는 훈제 상자)
+    ui_smoke: [
+      '.....oo.....',
+      '....owwo....',
+      '....owwwo...',
+      '.....owwo...',
+      '....owwo....',
+      '....owo.....',
+      '..oooooooo..',
+      '.obbbbbbbbo.',
+      '.obbbBBbbbo.',
+      '.obbbBBbbbo.',
+      '.obbbBBbbbo.',
+      '.oooooooooo.',
+    ],
+    // 편지(유리병 스프라이트가 없을 때 대신 쓴다)
+    ui_note: [
+      '............',
+      '..oooooooo..',
+      '.occcccccco.',
+      '.octttttcco.',
+      '.occcccccco.',
+      '.octtttccco.',
+      '.occcccccco.',
+      '.octttttcco.',
+      '.occcccccco.',
+      '.okkkkkkkko.',
+      '..oooooooo..',
+      '............',
+    ],
   };
   for (const name in ICONS) S.grid(name, ICONS[name], LG);
   S.grid('ui_flame', [[
@@ -336,6 +366,28 @@
   const low = () => window.innerHeight <= 480; // 가로로 든 폰
   const sfx = (n) => { try { G.sfx(n); } catch (e) { /* 무시 */ } };
 
+  /* 평화 모드도 음량과 같은 "기기 설정" 칸에 기억한다.
+   * core 의 readSettings/writeSettings 는 sfx·music 만 다루므로(계약 보완 필요 — 보고함) 여기서 peace 를 덧붙인다.
+   * core 가 나중에 peace 를 직접 다루게 되면 아래 덧붙임은 아무 일도 하지 않는다. */
+  (function () {
+    const read = G.readSettings, write = G.writeSettings;
+    if (typeof read !== 'function' || typeof write !== 'function') return;
+    const raw = () => { try { return JSON.parse(localStorage.getItem(G.SETTINGS_KEY) || 'null'); } catch (e) { return null; } };
+    G.readSettings = function () {
+      const s = read.apply(G, arguments);
+      if (s && typeof s.peace !== 'boolean') { const r = raw(); if (r && typeof r.peace === 'boolean') s.peace = r.peace; }
+      return s;
+    };
+    G.writeSettings = function (st) {
+      write.apply(G, arguments);
+      try {
+        const r = raw();
+        if (r && st && typeof st.peace === 'boolean' && r.peace !== st.peace) { r.peace = st.peace; localStorage.setItem(G.SETTINGS_KEY, JSON.stringify(r)); }
+      } catch (e) { /* 저장소를 못 쓰면 이번 접속 동안만 유지 */ }
+    };
+  })();
+  function saveSettings() { try { if (G.state && G.state.settings) G.writeSettings(G.state.settings); } catch (e) { /* 무시 */ } }
+
   /* 아이템 아이콘 <img> */
   function icon(id, scale, cls) {
     if (id[0] === '@') id = id === '@fish' ? 'fish_any' : id.slice(1);
@@ -426,6 +478,7 @@
     box.className = 'title t-' + T.step;
     if (T.step === 'home') renderTitleHome(box);
     else if (T.step === 'look') renderTitleLook(box);
+    else if (T.step === 'opts') renderTitleOpts(box);
     else renderTitlePet(box);
     if (root.classList.contains('kbd')) {
       const d = box.querySelector('[data-default]');
@@ -455,8 +508,19 @@
         askConfirm({ text: '저장된 캠프가 있어요.\n새로 시작하면 그 캠프는 사라져요.', yes: '새로 시작', no: '그만두기', danger: true, onYes: () => titleStep('look') });
       } else titleStep('look');
     }, sv ? null : { 'data-default': true }));
+    menu.appendChild(button('btn ghost t-opt', '설정', () => { sfx('ui'); titleStep('opts'); }));
     box.appendChild(logo);
     box.appendChild(menu);
+  }
+
+  /* 타이틀에서 여는 설정: 소리와 평화 모드(패널의 설정과 같은 부품) */
+  function renderTitleOpts(box) {
+    box.appendChild(el('div', 't-card patch stitch opts-card',
+      el('h2', 't-h', '설정'),
+      el('section', 'set-sec', el('h3', 'sec', '소리'), slider('효과음', 'sfx'), slider('음악', 'music')),
+      el('section', 'set-sec', el('h3', 'sec', '놀이 방식'), peaceToggle()),
+      el('div', 't-actions', el('span'),
+        button('btn', '돌아가기', () => { sfx('ui'); titleStep('home'); }, { 'data-default': true }))));
   }
 
   function renderTitleLook(box) {
@@ -622,10 +686,13 @@
     E.hintT = el('span', 'hint-t');
     E.hint = el('div', 'patch hud-hint', { hidden: true, 'aria-live': 'polite' }, E.hintKey, E.hintT);
 
+    // 은신처에 숨어 있을 때 화면 아래에 뜨는 작은 안내
+    E.hide = el('div', 'patch hud-hide', { hidden: true, role: 'status' }, el('b', null, '숨는 중'), el('i', 'dot'), el('span', null, '움직이면 나와요'));
+
     E.hud = el('div', 'hud',
       el('div', 'hud-tl', status, E.pet, E.quest),
       el('div', 'hud-tr', E.memo, E.cozy),
-      menu, E.hint);
+      menu, E.hide, E.hint);
     root.appendChild(E.hud);
   }
 
@@ -690,19 +757,23 @@
 
   /* ═════════ 토스트 ═════════ */
   const toasts = [];
-  const bannerQ = []; // 좁은 화면에서 차례를 기다리는 달성/물고기 배너
-  const isCard = (t) => t.kind === 'quest' || t.kind === 'fish';
+  const bannerQ = []; // 차례를 기다리는 배너(수첩 달성·물고기·설계도). 배너는 한 번에 하나만 보인다
+  const isCard = (t) => t.kind === 'quest' || t.kind === 'fish' || t.kind === 'blueprint';
   function pushToast(node, life, box, extra) {
     extra = extra || {};
-    if (box === E.banner && isCard(extra) && narrow()) {
-      const cur = toasts.find((t) => t.box === box && isCard(t) && !t.out);
-      if (cur) {
-        // 지금 떠 있는 배너는 조금 일찍 내리고, 새 배너는 줄을 세운다
-        cur.life = Math.min(cur.life, Math.max(cur.t + 0.4, 2.2));
-        if (bannerQ.length < 6) bannerQ.push({ node, life: Math.min(life, 3), extra });
+    if (box === E.banner && isCard(extra)) {
+      // 떠 있는(사라지는 중인 것 포함) 배너가 있거나 줄이 있으면 뒤에 선다
+      const cur = toasts.find((t) => t.box === box && isCard(t));
+      if (cur || bannerQ.length) {
+        // 지금 떠 있는 배너는 조금 일찍 내린다
+        if (cur && !cur.out) cur.life = Math.min(cur.life, Math.max(cur.t + 0.4, 2.2));
+        if (bannerQ.length < 12) bannerQ.push({ node, life, extra });
         return null;
       }
     }
+    return showToast(node, life, box, extra);
+  }
+  function showToast(node, life, box, extra) {
     const t = Object.assign({ el: node, t: 0, life, box, out: false }, extra);
     toasts.push(t);
     if (box === E.banner) node.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); t.t = Math.max(t.t, t.life); });
@@ -723,9 +794,10 @@
         toasts.splice(i, 1);
       }
     }
+    // 앞 배너가 완전히 사라진 뒤에 다음 배너를 올린다(뒤에 더 기다리면 조금 짧게)
     if (bannerQ.length && !toasts.some((t) => t.box === E.banner && isCard(t))) {
       const n = bannerQ.shift();
-      pushToast(n.node, n.life, E.banner, n.extra);
+      showToast(n.node, bannerQ.length ? Math.min(n.life, 2.6) : n.life, E.banner, n.extra);
     }
   }
   function flash(text, ic) {
@@ -763,6 +835,17 @@
       el('span', 'stamp', '달성'),
       el('span', 'qd-body', el('span', 'qd-k', '캠핑 수첩'), el('span', 'qd-t', q.title), rw.length ? el('span', 'qd-r', el('span', 'qd-rl', '선물'), rw) : null));
     pushToast(node, 4.2, E.banner, { kind: 'quest' });
+    P.dirty = true;
+  }
+  /* 설계도(유리병 편지) 발견: 수첩 달성 배너와 같은 부품 */
+  function blueprintToast(b) {
+    if (!b || !E.banner) return;
+    const un = (b.unlocks || []).map((id) => el('span', 'qd-rw', icon(id, 1), G.ITEMS[id] ? G.ITEMS[id].name : id));
+    const node = el('div', 'toast qdone bp patch stitch', { role: 'status' },
+      el('span', 'stamp', '발견'),
+      el('span', 'qd-body', el('span', 'qd-k', '유리병 편지를 찾았어요'), el('span', 'qd-t', b.name || '설계도'),
+        un.length ? el('span', 'qd-r', el('span', 'qd-rl', '새로 만들 수 있어요'), un) : null));
+    pushToast(node, 5, E.banner, { kind: 'blueprint' });
     P.dirty = true;
   }
   function fishToast(d) {
@@ -815,9 +898,10 @@
   function openPanel(name, opts) {
     if (!inited || fd.on || cf) return false;
     if (name === 'inv') name = 'bag';
-    if (!['bag', 'craft', 'cook', 'journal', 'settings'].includes(name)) return false;
+    if (!['bag', 'craft', 'cook', 'smoke', 'journal', 'settings'].includes(name)) return false;
     if (G.mode === 'build') exitBuild(true);
     if (G.mode !== 'play' && G.mode !== 'panel') return false;
+    if (name === 'smoke' && !smokeTarget()) { flash('훈제소 앞에서 열 수 있어요.'); return false; }
     const was = P.name;
     P.name = name;
     P.t = 0;
@@ -834,7 +918,7 @@
     return true;
   }
   function hidePanel() {
-    P.name = null; P.rows = null; P.bag = null;
+    P.name = null; P.rows = null; P.bag = null; P.fire = null; P.smoke = null;
     if (E.panel) { E.panel.hidden = true; E.scrim.hidden = true; clear(E.panel); }
   }
   function closePanel() {
@@ -849,7 +933,8 @@
     clear(p);
     p.className = 'panel patch stitch p-' + P.name;
     const tabs = el('div', 'p-tabs', { role: 'tablist' });
-    const list = P.name === 'cook' ? [['cook', '요리', 'ui_flame']].concat(MAIN_TABS) : MAIN_TABS;
+    const list = P.name === 'cook' ? [['cook', '요리', 'ui_flame']].concat(MAIN_TABS)
+      : P.name === 'smoke' ? [['smoke', '훈제', 'ui_smoke']].concat(MAIN_TABS) : MAIN_TABS;
     for (const [id, label, ic] of list) {
       const on = id === P.name;
       tabs.appendChild(button('p-tab' + (on ? ' on' : ''), [sprImg(ic, 1), el('span', null, label)], () => { if (P.name !== id) openPanel(id); }, { role: 'tab', 'aria-selected': on ? 'true' : 'false' }));
@@ -859,8 +944,8 @@
     p.appendChild(el('div', 'p-head', tabs, close));
     p.appendChild(body);
     p.setAttribute('aria-label', (list.find((t) => t[0] === P.name) || [0, ''])[1]);
-    P.rows = null; P.bag = null;
-    ({ bag: renderBag, craft: renderCraft, cook: renderCook, journal: renderJournal, settings: renderSettings })[P.name](body);
+    P.rows = null; P.bag = null; P.fire = null; P.smoke = null;
+    ({ bag: renderBag, craft: renderCraft, cook: renderCook, smoke: renderSmoke, journal: renderJournal, settings: renderSettings })[P.name](body);
   }
 
   /* 변화가 생겼을 때 열려 있는 패널만 제자리 갱신 */
@@ -868,8 +953,27 @@
     if (!P.name) return;
     if (P.name === 'bag') fillBag();
     else if (P.name === 'craft') { if (P.craftTab === 'home') fillCraft(); else { updateRows(); markCraftTabs(); } }
-    else if (P.name === 'cook') updateRows();
+    else if (P.name === 'cook') { updateRows(); updateFire(); }
+    else if (P.name === 'smoke') fillSmoke();
     else if (P.name === 'journal') fillJournal();
+  }
+  /* 열려 있는 동안 조금씩 변하는 것(불 막대·훈제 진행)만 제자리에서 고친다 */
+  function livePanel() {
+    if (P.name === 'cook') updateFire();
+    else if (P.name === 'smoke') updateSmoke();
+  }
+  function tickPanelNotes(dt) {
+    const f = P.fire, m = P.smoke;
+    if (f && f.noteT > 0) { f.noteT -= dt; if (f.noteT <= 0) { setText(f.note, ''); f.note.className = 'fb-note'; f.top.classList.remove('warned'); } }
+    if (m && m.noteT > 0) { m.noteT -= dt; if (m.noteT <= 0) { m.msg = ''; updateSmoke(); } }
+  }
+  /* 키보드로 다루다가 포커스가 꺼진 버튼에 남았거나 사라졌으면 가까운 곳으로 옮긴다 */
+  function keepFocus(prefer) {
+    if (!root.classList.contains('kbd') || !P.name) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && E.panel.contains(a) && !a.disabled) return;
+    if (prefer && !prefer.disabled && prefer.isConnected) { prefer.focus(); return; }
+    focusFirst(E.panel);
   }
 
   /* ── 가방 ── */
@@ -1136,17 +1240,249 @@
   }
 
   /* ── 요리 ── */
+  /* 게임플레이가 넘겨 준 G.target 이 지금 놓여 있는 kind 가구인가 */
+  function targetOf(kind) {
+    const o = G.target;
+    const d = o && G.FURN[o.id];
+    if (!d || d.kind !== kind || !G.state) return null;
+    for (const m of ['island', 'home']) if ((G.state.placed[m] || []).indexOf(o) >= 0) return o;
+    return null;
+  }
+  function fireText(o) {
+    const h = G.fire.hours(o);
+    if (h <= 0) return '불이 꺼졌어요';
+    if (h < 1) return '곧 꺼져요';
+    return '불 ' + Math.round(h) + '시간 남음';
+  }
   function renderCook(body) {
     const list = el('div', 'rc-list scroll');
-    const near = G.craft.nearStation({ station: 'fire' });
-    body.appendChild(el('div', 'craft',
-      el('p', 'cook-head', sprCanvas('ui_flame', 2, { fps: 6 }), near ? '불이 좋아요. 무엇을 만들까요?' : '모닥불 곁에서 요리할 수 있어요.'),
-      list));
+    const o = G.fire ? targetOf('fire') : null;
+    let head;
+    if (o) {
+      // 불 남은 시간 막대 + [장작 넣기]
+      const flame = sprCanvas('ui_flame', 2, { fps: 6 });
+      const label = el('span', 'fb-label'), note = el('span', 'fb-note');
+      const fill = el('i');
+      const bar = el('span', 'pbar fb-bar', { role: 'meter', 'aria-label': '불 남은 시간', 'aria-valuemin': 0, 'aria-valuemax': 100 }, fill);
+      const wood = el('span', 'ct-n'), branch = el('span', 'ct-n');
+      const cw = el('span', 'ct', { title: '가진 나무' }, icon('wood', 1), wood);
+      const cb = el('span', 'ct', { title: '가진 나뭇가지' }, icon('branch', 1), branch);
+      const top = el('div', 'fb-top', label, note);
+      const btn = button('btn fb-btn', '장작 넣기', () => feedFire(), G.fire.isLit(o) ? null : { 'data-default': true });
+      head = el('div', 'firebox',
+        el('span', 'fb-ic', flame),
+        el('div', 'fb-main', top, bar),
+        el('div', 'fb-side', el('span', 'fb-stock', cw, cb), btn));
+      P.fire = { o, box: head, top, flame, label, note, fill, bar, wood, branch, cw, cb, btn, noteT: 0, lit: null, w: null };
+      updateFire();
+    } else {
+      const near = G.craft.nearStation({ station: 'fire' });
+      head = el('p', 'cook-head', sprCanvas('ui_flame', 2, { fps: 6 }), near ? '불이 좋아요. 무엇을 만들까요?' : '모닥불 곁에서 요리할 수 있어요.');
+    }
+    body.appendChild(el('div', 'craft', head, list));
     fillRows(list, G.RECIPES.filter((r) => r.tab === 'cook'));
+  }
+  function updateFire() {
+    const f = P.fire;
+    if (!f) return;
+    const o = f.o, h = G.fire.hours(o), lit = G.fire.isLit(o);
+    setText(f.label, fireText(o));
+    const w = (Math.round(G.fire.ratio(o) * 200) / 2) + '%';
+    if (f.w !== w) { f.w = w; f.fill.style.width = w; f.bar.setAttribute('aria-valuenow', Math.round(G.fire.ratio(o) * 100)); }
+    f.box.classList.toggle('low', lit && h < 1);
+    if (f.lit !== lit) {
+      const first = f.lit === null;
+      f.lit = lit;
+      f.box.classList.toggle('out', !lit);
+      setSpr(f.flame, 'ui_flame', lit ? 6 : 0);
+      if (!first) updateRows(); // 불이 꺼지거나 다시 붙으면 요리 가능 여부가 바뀐다
+    }
+    const nw = G.inv.count('wood'), nb = G.inv.count('branch');
+    setText(f.wood, Math.min(nw, 99)); setText(f.branch, Math.min(nb, 99));
+    f.cw.classList.toggle('short', !nw); f.cb.classList.toggle('short', !nb);
+    f.btn.setAttribute('aria-label', '장작 넣기 — ' + f.label.textContent + ', 나무 ' + nw + '개, 나뭇가지 ' + nb + '개');
+  }
+  function fireNote(text, cls) {
+    const f = P.fire;
+    if (!f) return;
+    setText(f.note, text);
+    f.note.className = 'fb-note' + (cls ? ' ' + cls : '');
+    f.top.classList.toggle('warned', cls === 'warn'); // 좁은 화면에서는 경고가 남은 시간 글자 자리를 잠깐 차지한다
+    f.noteT = 2.4;
+  }
+  function feedFire() {
+    const f = P.fire;
+    if (!f) return;
+    const id = G.fire.fuelItem();
+    const r = G.fire.add(f.o);
+    if (r === 'ok') {
+      const hrs = Math.round((G.fire.FUEL[id] || 0) / 6) / 10;
+      fireNote('+' + hrs + '시간', 'ok');
+      P.dirty = false;
+      updateFire();
+      updateRows();
+      bump(f.box);
+      refreshHUD();
+    } else {
+      sfx('error');
+      fireNote(r === 'full' ? '장작이 가득해요' : '나무나 나뭇가지가 필요해요', 'warn');
+      bump(f.note);
+    }
+  }
+
+  /* ── 훈제 ── */
+  function smokeTarget() {
+    if (!G.smoke || !G.state) return null;
+    const t = targetOf('smoker');
+    if (t) return t;
+    // 대상이 정해지지 않았으면 플레이어와 가장 가까운 훈제소
+    const p = G.state.player;
+    let best = null, bd = Infinity;
+    for (const o of (G.state.placed[p.map] || [])) {
+      const d = G.FURN[o.id];
+      if (!d || d.kind !== 'smoker') continue;
+      const dist = p.x == null ? 0 : Math.hypot((o.tx + d.w / 2) * TILE - p.x, (o.ty + d.h / 2) * TILE - p.y);
+      if (dist < bd) { bd = dist; best = o; }
+    }
+    return best;
+  }
+  const hoursText = (min) => (Math.round(min / 6) / 10) + '시간';
+  function leftText(min) {
+    if (min >= 60) return '약 ' + Math.round(min / 60) + '시간 남음';
+    return '약 ' + Math.max(10, Math.ceil(min / 10) * 10) + '분 남음';
+  }
+  function renderSmoke(body) {
+    const o = smokeTarget();
+    if (!o) { body.appendChild(el('p', 'empty', '훈제소 앞에서 열 수 있어요.')); return; }
+    const cells = [];
+    const grid = el('div', 'sm-slots', { role: 'list', 'aria-label': '훈제 칸' });
+    for (let i = 0; i < G.smoke.SLOTS; i++) {
+      const img = el('img', 'ic', { width: 32, height: 32, alt: '', draggable: 'false', hidden: true });
+      const fill = el('i');
+      const bar = el('span', 'pbar sm-bar', fill);
+      const name = el('span', 'sm-name'), st = el('span', 'sm-st');
+      const cell = el('div', 'sm-slot s-empty', { role: 'listitem' },
+        el('span', 'sm-pic', img, el('i', 'sm-done', sprImg('ui_check', 1))),
+        el('span', 'sm-tx', name, bar, st));
+      cells.push({ cell, img, fill, name, st, key: null, w: null });
+      grid.appendChild(cell);
+    }
+    const note = el('span', 'sm-note', { role: 'status' });
+    const take = button('btn sm-take', '모두 꺼내기', () => smokeTake());
+    const list = el('div', 'rc-list scroll sm-list');
+    const fish = G.SMOKE['@fish'], meat = G.SMOKE.meat_raw;
+    const tip = '넣어 두고 다른 일을 해도 돼요.' + (fish && meat ? ' 생선 ' + hoursText(fish.min) + ', 고기 ' + hoursText(meat.min) + '.' : '');
+    body.appendChild(el('div', 'craft smoke',
+      el('p', 'cook-head', sprImg('ui_smoke', 2), el('span', null, tip)),
+      el('div', 'sm-cols',
+        el('div', 'sm-left', grid, el('div', 'sm-act', note, take)),
+        el('div', 'sm-right', el('h3', 'sec', '가방에서 넣기'), list))));
+    P.smoke = { o, cells, note, take, list, rows: [], msg: '', noteT: 0 };
+    fillSmoke();
+  }
+  /* 가방에서 넣을 수 있는 것 목록을 다시 채운다(가방이 바뀔 때) */
+  function fillSmoke() {
+    const m = P.smoke;
+    if (!m) return;
+    const a = document.activeElement;
+    const hadIdx = m.rows.findIndex((r) => r.btn === a);
+    const hadId = hadIdx >= 0 ? m.rows[hadIdx].id : null;
+    const st = m.list.scrollTop;
+    clear(m.list);
+    m.rows = [];
+    const cands = G.smoke.candidates();
+    if (!cands.length) m.list.appendChild(el('p', 'empty', '훈제할 생선이나 고기가 없어요.'));
+    for (const it of cands) {
+      const rule = G.smoke.rule(it.id);
+      const out = G.ITEMS[rule.out] || { name: rule.out };
+      const btn = button('btn rc-btn', '넣기', () => smokePut(it.id), { 'aria-label': it.def.name + ' 넣기 — ' + out.name + ', ' + hoursText(rule.min) });
+      const node = el('div', 'rc sm-row', { title: it.def.desc || '' },
+        el('span', 'rc-ic', icon(it.id, 2)),
+        el('div', 'rc-main',
+          el('div', 'rc-name', it.def.name, el('span', 'rc-own', '보유 ' + it.n)),
+          el('div', 'rc-cost', el('span', 'ct', icon(rule.out, 1), el('span', 'ct-n', out.name + ' · ' + hoursText(rule.min))))),
+        btn);
+      // 줄 어디를 눌러도 하나 넣는다
+      node.addEventListener('click', () => smokePut(it.id));
+      m.rows.push({ id: it.id, node, btn });
+      m.list.appendChild(node);
+    }
+    m.list.scrollTop = st;
+    updateSmoke();
+    if (hadIdx >= 0 && root.classList.contains('kbd')) {
+      const same = m.rows.find((r) => r.id === hadId) || m.rows[Math.min(hadIdx, m.rows.length - 1)];
+      keepFocus(same && same.btn);
+    } else keepFocus();
+  }
+  /* 칸·막대·버튼 상태만 제자리에서 고친다(0.25초마다 + 변화가 있을 때) */
+  function updateSmoke() {
+    const m = P.smoke;
+    if (!m) return;
+    const sl = G.smoke.slots(m.o);
+    let ready = 0;
+    m.cells.forEach((c, i) => {
+      const d = sl[i];
+      const state = !d ? 'empty' : d.left <= 0 ? 'done' : 'on';
+      const id = !d ? '' : state === 'done' ? d.out : d.in;
+      const key = state + ':' + id;
+      if (c.key !== key) {
+        c.key = key;
+        c.cell.className = 'sm-slot s-' + state;
+        c.img.hidden = !id;
+        if (id) c.img.src = S.iconURL(id, 2);
+        setText(c.name, !d ? '빈 칸' : G.ITEMS[id] ? G.ITEMS[id].name : id);
+      }
+      let text = '';
+      if (state === 'on') {
+        const w = (Math.round(U.clamp(1 - d.left / (d.total || 1), 0, 1) * 200) / 2) + '%';
+        if (c.w !== w) { c.w = w; c.fill.style.width = w; }
+        text = leftText(d.left);
+      } else if (state === 'done') { text = '완성'; ready++; }
+      setText(c.st, text);
+      c.cell.setAttribute('aria-label', (i + 1) + '번 칸: ' + c.name.textContent + (text ? ', ' + text : ''));
+    });
+    const full = sl.length >= G.smoke.SLOTS;
+    m.take.disabled = !ready;
+    if (ready) m.take.setAttribute('data-default', ''); else m.take.removeAttribute('data-default');
+    for (const r of m.rows) { r.btn.disabled = full; r.node.classList.toggle('can', !full); }
+    const text = m.msg || (full ? '칸이 가득 찼어요' : ready ? '다 된 것이 ' + ready + '개 있어요' : sl.length ? sl.length + '칸에서 훈제하는 중이에요' : '비어 있어요. 가방에서 골라 넣어요');
+    setText(m.note, text);
+    m.note.className = 'sm-note' + (m.msg ? ' hot' : full ? ' warn' : '');
+  }
+  function smokeMsg(text) { const m = P.smoke; if (m) { m.msg = text; m.noteT = 2.6; } }
+  function smokePut(id) {
+    const m = P.smoke;
+    if (!m) return;
+    const n = G.smoke.slots(m.o).length;
+    if (!G.smoke.put(m.o, id)) {
+      sfx('error');
+      smokeMsg(n >= G.smoke.SLOTS ? '칸이 가득 찼어요' : '넣을 수 없어요');
+      updateSmoke();
+      bump(m.note);
+      return;
+    }
+    m.msg = ''; m.noteT = 0;
+    P.dirty = false;
+    fillSmoke();
+    if (m.cells[n]) bump(m.cells[n].cell);
+    refreshHUD();
+  }
+  function smokeTake() {
+    const m = P.smoke;
+    if (!m) return;
+    const got = {};
+    for (const d of G.smoke.slots(m.o)) if (d.left <= 0) got[d.out] = (got[d.out] || 0) + 1;
+    if (!G.smoke.take(m.o)) { sfx('error'); return; }
+    const names = Object.keys(got).map((k) => (G.ITEMS[k] ? G.ITEMS[k].name : k) + ' ' + got[k] + '개');
+    smokeMsg(names.join(', ') + '를 가방에 넣었어요');
+    P.dirty = false;
+    fillSmoke();
+    bump(m.note);
+    refreshHUD();
   }
 
   /* ── 수첩 ── */
-  const J_TABS = [['goals', '할 일'], ['dex', '물고기 도감'], ['pet', '길동무']];
+  const J_TABS = [['goals', '할 일'], ['dex', '물고기 도감'], ['bottles', '유리병 편지'], ['pet', '길동무']];
   function renderJournal(body) {
     const tabs = el('div', 'subtabs', { role: 'tablist' });
     const page = el('div', 'j-page scroll');
@@ -1173,6 +1509,7 @@
     page.className = 'j-page scroll j-' + P.journalTab;
     if (P.journalTab === 'goals') fillGoals(page);
     else if (P.journalTab === 'dex') fillDex(page);
+    else if (P.journalTab === 'bottles') fillBottles(page);
     else fillPet(page);
     page.scrollTop = st;
   }
@@ -1209,6 +1546,33 @@
       for (const q of done.slice().reverse()) box.appendChild(el('span', 'done', sprImg('ui_check', 1), q.title));
       page.appendChild(box);
     }
+  }
+  /* 유리병 편지(설계도) 4칸: 찾은 것은 이름·설명, 못 찾은 것은 물음표 */
+  function fillBottles(page) {
+    const all = G.BLUEPRINTS || [];
+    if (!all.length) { page.appendChild(el('p', 'empty', '아직 적어 둔 편지가 없어요.')); return; }
+    const have = (G.state && G.state.blueprints) || {};
+    const got = all.filter((b) => have[b.id]).length;
+    page.appendChild(el('h3', 'sec', '유리병 편지 · ' + got + '/' + all.length));
+    const grid = el('div', 'bottles');
+    const pic = S.has('bottle') ? 'bottle' : 'ui_note';
+    for (const b of all) {
+      if (have[b.id]) {
+        const un = el('span', 'bt-un');
+        for (const id of (b.unlocks || [])) un.appendChild(el('span', 'ct', icon(id, 1), el('span', 'ct-n', G.ITEMS[id] ? G.ITEMS[id].name : id)));
+        grid.appendChild(el('div', 'bottle got',
+          el('span', 'bt-pic', sprImg(pic, 2)),
+          el('span', 'bt-tx', el('span', 'bt-name', b.name), el('span', 'bt-desc', b.desc || ''), un.firstChild ? un : null)));
+      } else {
+        grid.appendChild(el('div', 'bottle', { 'aria-label': '아직 못 찾은 편지' },
+          el('span', 'bt-pic', el('b', 'bt-q', '?')),
+          el('span', 'bt-tx', el('span', 'bt-desc', '섬 끝자락 어딘가에…'))));
+      }
+    }
+    page.appendChild(grid);
+    page.appendChild(el('p', 'pet-tip', got < all.length
+      ? '섬 끝자락에 떠밀려 온 유리병을 주우면, 안에 든 편지에서 새로 만드는 법을 배워요.'
+      : '유리병 편지를 모두 찾았어요. 배운 것은 제작에서 만들 수 있어요.'));
   }
   const FISH_TIME = { any: '하루 종일', day: '낮', night: '밤' };
   function fillDex(page) {
@@ -1267,7 +1631,34 @@
     inp.style.setProperty('--v', (+inp.value * 10) + '%');
     inp.addEventListener('input', apply);
     inp.addEventListener('change', () => { apply(); if (key === 'sfx') sfx('ui'); });
+    // 위·아래 방향키는 값을 바꾸지 않고 다음 칸으로 넘어간다(조절은 좌·우)
+    inp.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      moveFocus(E.panel && E.panel.contains(inp) ? E.panel : E.title, 0, e.key === 'ArrowDown' ? 1 : -1);
+    });
     return el('label', 'set-row', el('span', 'set-l', label), inp, val);
+  }
+  /* 평화 모드(늑대 없음) 켜고 끄기 — 줄 전체가 버튼 */
+  function peaceToggle() {
+    const st = G.state.settings || (G.state.settings = { sfx: 0.8, music: 0.6, peace: false });
+    const state = el('span', 'tg-st');
+    const b = button('set-row set-toggle', [
+      el('span', 'tg-tx', el('span', 'tg-l', '평화 모드'), el('span', 'tg-d', '밤 숲에 늑대가 나오지 않아요')),
+      el('i', 'tg-sw', el('i')), state,
+    ], () => {
+      st.peace = !st.peace;
+      sync();
+      sfx('ui');
+      saveSettings(); // 음량처럼 이 기기에 기억
+    }, { role: 'switch', 'aria-label': '평화 모드 — 밤 숲에 늑대가 나오지 않아요' });
+    const sync = () => {
+      b.classList.toggle('on', !!st.peace);
+      b.setAttribute('aria-checked', st.peace ? 'true' : 'false');
+      setText(state, st.peace ? '켜짐' : '꺼짐');
+    };
+    sync();
+    return b;
   }
   function renderSettings(body) {
     const keys = el('div', 'keys');
@@ -1287,13 +1678,18 @@
       kr(['J'], '수첩');
       kr(['Esc'], '닫기 · 설정');
     }
+    const tips = el('ul', 'set-tips',
+      el('li', null, '불은 장작이 떨어지면 꺼져요. 불 앞에서 나무나 나뭇가지를 넣어 주세요.'),
+      el('li', null, '덫은 캠프에서 멀찍이 놓고, 다음 날 아침에 살펴봐요.'));
     const saved = el('span', 'save-note');
     const page = el('div', 'settings scroll',
       el('section', 'set-sec',
         el('h3', 'sec', '소리'),
         slider('효과음', 'sfx'), slider('음악', 'music')),
       el('section', 'set-sec',
-        el('h3', 'sec', '조작법'), keys),
+        el('h3', 'sec', '놀이 방식'), peaceToggle()),
+      el('section', 'set-sec set-keys',
+        el('h3', 'sec', '조작법'), keys, tips),
       el('section', 'set-sec',
         el('h3', 'sec', '캠프 기록'),
         el('div', 'set-btns',
@@ -1731,6 +2127,7 @@
       if (e.key === 'Escape' && t && t.tagName === 'INPUT' && t.type === 'range') {
         t.blur();
         if (cf) closeConfirm(false); else if (P.name) closePanel();
+        else if (G.mode === 'title' && T.step === 'opts') titleStep('home');
       }
     });
   }
@@ -1816,7 +2213,7 @@
     if (mode === 'title') {
       nav(E.title, dt);
       if (I.hit('act')) { I.consume('act'); activate(E.title, '[data-default]'); }
-      if (I.hit('cancel')) { I.consume('cancel'); if (T.step === 'pet') titleStep('look'); else if (T.step === 'look') titleStep('home'); }
+      if (I.hit('cancel')) { I.consume('cancel'); if (T.step === 'pet') titleStep('look'); else if (T.step === 'look' || T.step === 'opts') titleStep('home'); }
       return;
     }
     if (mode === 'panel' && P.name) {
@@ -1925,6 +2322,8 @@
     bus.on('item:get', itemToast);
     bus.on('quest:done', (q) => { questToast(q); refreshHUD(); });
     bus.on('fish:caught', fishToast);
+    bus.on('blueprint:found', (b) => { blueprintToast(b); refreshHUD(); });
+    for (const ev of ['smoke:change', 'smoke:done', 'fire:fed', 'fire:out']) bus.on(ev, () => { P.dirty = true; });
     bus.on('hint', setHint);
     bus.on('inv', () => { P.dirty = true; B.dirty = true; });
     bus.on('placed', () => { P.dirty = true; B.dirty = true; });
@@ -1954,6 +2353,16 @@
     applyMode(G.mode);
   };
 
+  /* 은신처에 숨어 있는 동안 화면 아래 안내 */
+  function tickHide() {
+    let hid = false;
+    try { hid = (G.mode === 'play' || G.mode === 'fishing') && !!(G.game && G.game.hiddenIn); } catch (e) { hid = false; }
+    if (hc.hid === hid) return;
+    hc.hid = hid;
+    E.hide.hidden = !hid;
+    if (hid && tip.t > 0) { tip.t = 0; E.tip.hidden = true; } // 첫 조작 안내와 자리가 겹치지 않게
+  }
+
   let poll = 0;
   ui.update = function (dt) {
     if (!inited) return;
@@ -1964,7 +2373,9 @@
     handleInput(dt);
     if (G.mode === 'build') tickBuild(dt);
     poll += dt;
-    if (poll >= 0.25) { poll = 0; refreshHUD(); }
+    if (poll >= 0.25) { poll = 0; refreshHUD(); livePanel(); }
+    tickPanelNotes(dt);
+    tickHide();
     if (P.dirty) { P.dirty = false; if (P.name) refreshPanel(); }
   };
 
@@ -1984,6 +2395,8 @@
     toast: (t, ic) => flash(t, ic),
     item: (id, n) => itemToast({ id, n: n || 1 }),
     quest: (id) => questToast(G.QUESTS.find((q) => q.id === id) || G.QUESTS[2]),
+    blueprint: (id) => blueprintToast((G.BLUEPRINTS || []).find((b) => b.id === id) || (G.BLUEPRINTS || [])[0]),
+    banners: () => ({ shown: toasts.filter((t) => t.box === E.banner && isCard(t)).length, queued: bannerQ.length }),
     fish: (id, size, isNew, isBest) => fishToast({ id: id || 'seabream', size: size || 52, isNew: isNew !== false, isBest: !!isBest }),
     hint: (t, key) => setHint(t ? { text: t, key } : null),
     confirm: (o) => askConfirm(o || { text: '침낭에 누워 잠을 잘까요?', yes: '잠자기', no: '아직이요' }),

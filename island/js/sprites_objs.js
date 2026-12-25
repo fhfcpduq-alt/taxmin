@@ -793,7 +793,21 @@
     l.set(x1, y1, 'bark').set(x1, y1 + 1, 'bark').set(x1 + (x1 > x0 ? -1 : 1), y1 + 1, 'bark'); // 그을린 위쪽 끝
     return l.outline();
   }
-  furn('campfire', FLAMES.map((fl, f) => {
+  /* 타다 남은 장작: 불에 닿았던 위쪽은 숯, 바깥 끝만 나무색이 남는다 */
+  function burntLog(x0, y0, x1, y1) {
+    const l = new Buf(16, 24), dir = x1 > x0 ? 1 : -1;
+    l.line(x0, y0, x1, y1, 'tan').line(x0, y0 + 1, x1, y1 + 1, 'brown').line(x0, y0 + 2, x1, y1 + 2, 'dbrown');
+    l.map((x, y, c) => {
+      const k = (x - x0) * dir;
+      if (k < 4) return undefined;
+      if (k === 4) return c === 'tan' ? 'dbrown' : 'bark';            // 그을린 경계
+      return c === 'tan' ? 'dstone' : c === 'brown' ? 'ddstone' : 'bark';
+    });
+    l.set(x1, y1, 'stone').set(x1 - dir, y1 + 1, 'lstone');           // 하얗게 앉은 재
+    return l.outline();
+  }
+  /* fl = 불꽃 격자(없으면 꺼진 모닥불: 같은 돌 둘레·장작 배치에 재와 잔불만) */
+  function campfireBuf(fl, f) {
     const b = new Buf(16, 24);
     // 뒤쪽 돌
     stoneBlob(b, 4.2, 16.6, 1.6, 1.2, true);
@@ -801,17 +815,27 @@
     stoneBlob(b, 8, 15.8, 1.8, 1.2, true);
     // 재가 깔린 바닥
     b.ell(8, 19.2, 6, 3, 'outline').ell(8, 19, 5.2, 2.4, 'bark');
-    // 불꽃
-    b.grid(fl, 2, 1);
-    // 장작 사이에서 타오르는 불씨
-    b.rect(6, 15, 4, 3, 'orange').rect(7, 14, 2, 4, 'yellow').rect(7, 15, 2, 2, 'lyellow');
-    b.set(5, 17, 'ember').set(10, 17, 'ember').set(6, 18, 'ember').set(9, 18, 'ember');
+    if (fl) {
+      // 불꽃
+      b.grid(fl, 2, 1);
+      // 장작 사이에서 타오르는 불씨
+      b.rect(6, 15, 4, 3, 'orange').rect(7, 14, 2, 4, 'yellow').rect(7, 15, 2, 2, 'lyellow');
+      b.set(5, 17, 'ember').set(10, 17, 'ember').set(6, 18, 'ember').set(9, 18, 'ember');
+    } else {
+      // 식은 잿더미
+      b.ell(8, 16.4, 3, 2.4, 'dstone').ell(7.7, 15.8, 2.2, 1.6, 'stone').rect(7, 14, 2, 1, 'lstone').set(6, 15, 'lstone');
+    }
     // 엇갈린 장작(오른쪽 것이 뒤, 왼쪽 것이 앞)
-    b.blit(thickLog(13, 19, 5, 13));
-    b.blit(thickLog(2, 19, 10, 13));
-    // 장작 틈으로 비치는 불빛
-    const em = [[7, 19], [8, 20], [9, 19], [6, 20]];
-    em.forEach((p, i) => b.set(p[0], p[1], (i + f) % 4 === 0 ? 'lyellow' : (i + f) % 4 === 1 ? 'yellow' : (i + f) % 4 === 2 ? 'ember' : 'orange'));
+    b.blit((fl ? thickLog : burntLog)(13, 19, 5, 13));
+    b.blit((fl ? thickLog : burntLog)(2, 19, 10, 13));
+    if (fl) {
+      // 장작 틈으로 비치는 불빛
+      const em = [[7, 19], [8, 20], [9, 19], [6, 20]];
+      em.forEach((p, i) => b.set(p[0], p[1], (i + f) % 4 === 0 ? 'lyellow' : (i + f) % 4 === 1 ? 'yellow' : (i + f) % 4 === 2 ? 'ember' : 'orange'));
+    } else {
+      // 재 + 가느다란 잔불 두 점
+      b.set(7, 19, 'ember').set(8, 19, 'dstone').set(9, 19, 'dred');
+    }
     // 앞쪽 돌 둘레
     stoneBlob(b, 2.4, 20, 1.6, 1.5);
     stoneBlob(b, 13.6, 20, 1.6, 1.5);
@@ -819,9 +843,11 @@
     stoneBlob(b, 10.7, 21.5, 1.9, 1.4);
     stoneBlob(b, 8, 21.9, 1.6, 1.1);
     // 불빛이 닿은 돌 윗면
-    for (const p of [[5, 20], [10, 20], [8, 21]]) b.set(p[0], p[1], (x, y, c) => (c === 'lstone' || c === 'stone' ? 'glow' : undefined));
+    if (fl) for (const p of [[5, 20], [10, 20], [8, 21]]) b.set(p[0], p[1], (x, y, c) => (c === 'lstone' || c === 'stone' ? 'glow' : undefined));
     return b;
-  }));
+  }
+  furn('campfire', FLAMES.map((fl, f) => campfireBuf(fl, f)));
+  furn('campfire_out', campfireBuf(null, 0));
 
   /* ── 통나무 의자 16×16 ── */
   {
@@ -1276,7 +1302,8 @@
   }
 
   /* ── 벽난로 32×40, 4프레임 ── */
-  furn('fireplace', FLAMES.map((fl, f) => {
+  /* fl = 불꽃 격자(없으면 불 꺼진 벽난로: 형태는 그대로, 검은 아궁이에 재와 숯) */
+  function fireplaceBuf(fl, f) {
     const b = new Buf(32, 40);
     const stones = (x0, y0, w, h, off) => {
       b.rect(x0, y0, w, h, 'stone');
@@ -1295,22 +1322,28 @@
     // 아궁이
     b.rect(8, 23, 16, 14, 'ink').rect(9, 21, 14, 2, 'ink').rect(10, 20, 12, 1, 'ink');
     b.rect(9, 24, 14, 13, 'night').rect(10, 22, 12, 2, 'night');
-    b.rect(8, 23, 1, 14, 'dred').rect(23, 23, 1, 14, 'dred');       // 불빛 받은 안쪽 벽
+    if (fl) b.rect(8, 23, 1, 14, 'dred').rect(23, 23, 1, 14, 'dred'); // 불빛 받은 안쪽 벽
     // 불
-    b.grid(fl, 10, 21);
+    if (fl) b.grid(fl, 10, 21);
     b.rect(10, 35, 12, 2, 'bark');
+    if (!fl) b.rect(11, 35, 10, 1, 'ddstone').rect(13, 34, 6, 1, 'ddstone').rect(14, 34, 3, 1, 'dstone').set(12, 35, 'dstone').set(19, 35, 'dstone'); // 잿더미
     const lg = new Buf(32, 40);
     logLine(lg, 10, 35, 18, 32); logLine(lg, 21, 35, 13, 32);
     lg.set(10, 35, 'khaki').set(21, 35, 'tan');
+    if (!fl) lg.map((x, y, c) => (x >= 12 && x <= 19 ? (c === 'brown' ? 'dstone' : 'ddstone') : undefined)).set(18, 32, 'stone').set(13, 32, 'stone'); // 가운데는 숯
     lg.outline();
-    lg.set(15, 34, 'yellow').set(16, 34, 'lyellow').set(15, 35, 'orange').set(16, 35, 'yellow').set(f % 2 ? 13 : 18, 35, 'ember');
+    if (fl) lg.set(15, 34, 'yellow').set(16, 34, 'lyellow').set(15, 35, 'orange').set(16, 35, 'yellow').set(f % 2 ? 13 : 18, 35, 'ember');
+    else lg.set(15, 35, 'ember').set(17, 36, 'dred');               // 잔불
     b.blit(lg);
     // 선반 위 소품
     b.rect(2, 11, 3, 3, 'orange').rect(4, 11, 1, 3, 'dred').set(3, 9, 'green').set(2, 8, 'mgreen').set(4, 8, 'green').set(3, 10, 'mgreen'); // 작은 화분
-    b.rect(27, 10, 2, 4, 'cream').rect(28, 10, 1, 4, 'khaki').set(27, 8, f % 2 ? 'yellow' : 'lyellow').set(27, 9, 'orange');              // 양초
+    b.rect(27, 10, 2, 4, 'cream').rect(28, 10, 1, 4, 'khaki');                                                                              // 양초
+    if (fl) b.set(27, 8, f % 2 ? 'yellow' : 'lyellow').set(27, 9, 'orange'); else b.set(27, 9, 'ddstone');
     b.outline();
     return b;
-  }));
+  }
+  furn('fireplace', FLAMES.map((fl, f) => fireplaceBuf(fl, f)));
+  furn('fireplace_out', fireplaceBuf(null, 0));
 
   /* ── 반려동물 방석 16×16 ── */
   {
@@ -1359,6 +1392,301 @@
     b.line(4, 2, 7, 0, 'khaki').line(11, 2, 8, 0, 'khaki');
     furn('shell_mobile', b);
   }
+
+  /* ════════════════ 3-2. 2차 확장: 야생 생활 가구 · 유리병 ════════════════ */
+
+  /* ── 상자 덫 16×24, 2프레임 (0 = 문이 올라간 빈 덫 / 1 = 문이 내려오고 틈으로 눈만 빼꼼) ── */
+  furn('snare', [0, 1].map((f) => {
+    const b = new Buf(16, 24);
+    // 나뭇가지를 엮은 문짝(8×8). 세로 살 사이는 어두운 틈
+    const door = (y, gap) => {
+      b.rect(4, y, 8, 8, gap);
+      b.rect(4, y, 1, 8, 'khaki').rect(7, y, 1, 8, 'tan').rect(8, y, 1, 8, 'brown').rect(11, y, 1, 8, 'tan');
+      b.rect(4, y, 8, 1, 'khaki').rect(4, y + 7, 8, 1, 'brown').set(4, y + 7, 'tan');
+      b.rect(5, y + 5, 2, 1, 'brown').rect(9, y + 5, 2, 1, 'brown');
+    };
+    // 문이 오르내리는 홈대 + 위 가로대
+    b.rect(3, 2, 1, 9, 'tan').rect(12, 2, 1, 9, 'brown').rect(3, 1, 10, 1, 'khaki').set(12, 1, 'tan');
+    // 상자 윗면(가지 끝이 나란히)
+    for (let x = 1; x <= 14; x++) { b.set(x, 11, x % 2 ? 'khaki' : 'tan').set(x, 12, x % 2 ? 'khaki' : 'tan').set(x, 13, x % 2 ? 'tan' : 'brown'); }
+    b.rect(1, 11, 14, 1, (x, y, c) => (x % 2 ? 'cream' : 'khaki'));
+    // 앞면: 세로 살 + 위아래 가로대
+    b.rect(1, 14, 14, 8, 'bark');
+    for (const x of [1, 3, 12, 14]) b.rect(x, 14, 1, 8, x === 14 ? 'brown' : 'tan');
+    b.rect(1, 14, 14, 1, 'brown').rect(1, 21, 14, 1, 'dbrown').set(1, 14, 'tan');
+    b.set(1, 17, 'cream').set(14, 17, 'cream').set(1, 18, 'khaki').set(14, 18, 'khaki');   // 밧줄 매듭
+    if (f === 0) {
+      door(2, 'bark');                                              // 들린 문
+      b.rect(4, 15, 8, 6, 'ink').rect(4, 21, 8, 1, 'bark');          // 열린 입구
+      b.rect(5, 19, 6, 2, 'night');
+      b.rect(7, 19, 2, 2, 'red').set(7, 19, 'pink').set(8, 20, 'dred').set(8, 18, 'green').set(9, 17, 'lgreen'); // 미끼 열매
+    } else {
+      door(14, 'ink');                                              // 닫힌 문
+      b.rect(5, 16, 2, 2, 'white').set(6, 17, 'ink');               // 틈으로 보이는 눈
+      b.rect(9, 16, 2, 2, 'white').set(9, 17, 'ink');
+    }
+    b.outline().shadow(8, 22.4, 8, 1.4);
+    return b;
+  }));
+
+  /* ── 훈제소 32×40, 2프레임 (0 = 잔불만 은은히 / 1 = 문틈·창살로 주황 불빛) ── */
+  furn('smokehouse', [0, 1].map((f) => {
+    const b = new Buf(32, 40), hot = f === 1;
+    // 짧은 돌 굴뚝(지붕 뒤)
+    b.rect(22, 3, 5, 10, 'stone').rect(22, 3, 1, 10, 'lstone').rect(26, 3, 1, 10, 'dstone');
+    b.rect(23, 5, 3, 1, 'dstone').set(24, 4, 'dstone').set(23, 7, 'dstone').set(25, 7, 'dstone').rect(23, 8, 3, 1, 'dstone');
+    b.rect(21, 1, 7, 2, 'lstone').rect(21, 2, 7, 1, 'stone').set(27, 1, 'stone').set(27, 2, 'dstone');
+    // 판자 벽(박공 포함)
+    const roofY = (x) => 3 + Math.round((x < 16 ? 15 - x : x - 16) * 14 / 15);
+    for (let x = 3; x <= 28; x++) {
+      const k = (x - 3) % 4;
+      for (let y = roofY(x) + 3; y <= 36; y++) {
+        let c = k === 3 ? 'brown' : k === 0 ? 'khaki' : 'tan';
+        if (y < roofY(x) + 5) c = k === 3 ? 'dbrown' : 'brown';       // 처마 그늘
+        if (x >= 27) c = c === 'khaki' ? 'tan' : c === 'tan' ? 'brown' : 'dbrown';
+        b.set(x, y, c);
+      }
+    }
+    // 돌 기초
+    for (let x = 2; x <= 29; x++) for (let y = 31; y <= 37; y++) {
+      const r = y < 34 ? 0 : 1, ry = r ? y - 34 : y - 31;
+      let c = ry === 0 ? 'lstone' : 'stone';
+      if ((r === 0 && ry === 2) || (r === 1 && ry === 3)) c = 'dstone';
+      if ((x + (r ? 3 : 0)) % 6 === 0) c = 'dstone';
+      if (x >= 28) c = c === 'lstone' ? 'stone' : c === 'stone' ? 'dstone' : 'ddstone';
+      b.set(x, y, c);
+    }
+    // 지붕(나무 너와, 왼쪽 물매가 밝다)
+    for (let x = 0; x <= 31; x++) {
+      const y = roofY(x), left = x < 16;
+      b.set(x, y, left ? ((x % 3) ? 'brown' : 'tan') : 'dbrown');
+      b.set(x, y + 1, left ? 'dbrown' : ((x % 3) ? 'bark' : 'dbrown'));
+      b.set(x, y + 2, 'bark');
+    }
+    b.rect(15, 2, 2, 2, 'tan').set(16, 2, 'brown').set(16, 3, 'brown');   // 용마루 끝
+    // 박공의 물고기 표식
+    b.rect(12, 13, 8, 1, 'dbrown').rect(13, 12, 4, 1, 'dbrown').rect(13, 14, 4, 1, 'dbrown').set(19, 12, 'dbrown').set(19, 14, 'dbrown').set(13, 13, 'khaki');
+    // 문(두 짝) + 문틀
+    b.rect(11, 20, 11, 17, 'dbrown');
+    b.rect(12, 21, 9, 16, 'brown').rect(12, 21, 1, 16, 'tan').rect(17, 21, 1, 16, 'tan').rect(12, 24, 9, 1, 'dbrown').rect(12, 33, 9, 1, 'dbrown');
+    b.set(15, 29, 'ddstone').set(17, 29, 'lstone').set(15, 28, 'ddstone').set(17, 28, 'ddstone');
+    // 문틈 불빛
+    b.rect(16, 21, 1, 16, hot ? 'orange' : 'bark').rect(12, 36, 9, 1, hot ? 'orange' : 'bark');
+    if (hot) {
+      b.rect(16, 25, 1, 10, 'yellow').rect(16, 28, 1, 5, 'lyellow').rect(14, 36, 5, 1, 'yellow').set(16, 36, 'lyellow');
+      b.rect(15, 30, 1, 3, 'dred').rect(17, 30, 1, 3, 'orange');
+    } else {
+      b.rect(16, 33, 1, 3, 'dred').set(16, 35, 'ember').rect(15, 36, 3, 1, 'dred');
+    }
+    // 디딤돌
+    b.rect(10, 37, 13, 1, 'lstone').set(10, 37, 'stone').set(22, 37, 'dstone');
+    if (hot) b.rect(15, 37, 3, 1, 'glow');
+    // 왼쪽 벽: 살창(연기 구멍)
+    b.rect(5, 22, 5, 6, 'dbrown').rect(6, 23, 3, 4, 'bark');
+    if (hot) b.rect(6, 23, 3, 1, 'orange').rect(6, 25, 3, 1, 'yellow').set(7, 25, 'lyellow');
+    else b.rect(6, 23, 3, 1, 'ink').rect(6, 25, 3, 1, 'ink').set(7, 25, 'dred');
+    b.outline();
+    // 오른쪽 벽에 걸어 둔 생선
+    {
+      const p = new Buf(32, 40), x = 25, y = 21;
+      p.set(x - 1, y + 1, 'dsea').set(x + 1, y + 1, 'dsea').set(x, y + 2, 'dsea');
+      p.rect(x - 1, y + 3, 3, 5, 'lstone').rect(x + 1, y + 3, 1, 5, 'dsea').set(x - 1, y + 3, null);
+      p.set(x, y + 8, 'lstone').set(x, y + 7, 'ink').set(x - 1, y + 5, 'white');
+      b.blit(p.outline());
+      b.set(x, y, 'cream').set(x, y - 1, 'ddstone');
+    }
+    b.shadow(16, 38.4, 16, 1.5);
+    return b;
+  }));
+
+  /* ── 사냥 은신처 16×32, 2프레임 (0 = 비어 있음 / 1 = 관찰 구멍에 눈 두 개) ── */
+  furn('hunting_hide', [0, 1].map((f) => {
+    const b = new Buf(16, 32);
+    // 꼭대기로 삐져나온 뼈대 장대
+    b.line(6, 8, 4, 2, 'brown').line(7, 8, 5, 2, 'tan');
+    b.line(9, 8, 11, 1, 'brown').line(10, 8, 12, 1, 'dbrown');
+    b.rect(8, 3, 1, 5, 'tan');
+    // 마른 풀을 엮은 둥근 움막
+    b.ell(8, 17, 7, 10, 'khaki').rect(1, 17, 14, 14, 'khaki');
+    b.map((x, y, c) => (c !== 'khaki' ? undefined : x >= 12 ? ((x + (y >> 1)) % 3 ? 'tan' : 'brown') : ((x * 3 + (y >> 2)) % 4 === 0 ? 'tan' : (x <= 3 && y % 5 === 1) ? 'cream' : 'khaki')));
+    for (const y of [22, 27]) b.rect(1, y, 14, 1, (x, y2, c) => (c ? (x >= 12 ? 'dbrown' : 'brown') : undefined)); // 가로로 두른 가지
+    // 덮어 씌운 잎 뭉치(군데군데)
+    const leaf = { mgreen: 1, dgreen: 1, green: 1, lgreen: 1 };
+    const tufts = [[8, 10, 3.6], [3.4, 19.5, 2.4], [12.4, 20.5, 2.2], [5.5, 25.4, 2.8], [11.5, 26.6, 2.4], [8.4, 30, 1.8], [2.6, 29.4, 1.6]];
+    for (const o of tufts) b.ell(o[0] + 0.5, o[1] + 0.8, o[2] + 0.5, o[2] + 0.4, (x, y, c) => (c ? 'dgreen' : undefined));
+    for (const o of tufts) b.ell(o[0], o[1], o[2], o[2], (x, y, c) => (c ? 'mgreen' : undefined));
+    for (const o of tufts) b.ell(o[0] - o[2] * 0.25, o[1] - o[2] * 0.3, o[2] * 0.62, o[2] * 0.55, (x, y, c) => (leaf[c] ? 'green' : undefined));
+    for (const o of tufts) b.ell(o[0] - o[2] * 0.4, o[1] - o[2] * 0.5, o[2] * 0.34, o[2] * 0.26, (x, y, c) => (c === 'green' ? 'lgreen' : undefined));
+    // 관찰 구멍(가지로 짠 틀)
+    b.rect(3, 13, 10, 1, 'brown').rect(3, 13, 6, 1, 'tan').rect(3, 18, 10, 1, 'dbrown').rect(3, 18, 6, 1, 'brown');
+    b.rect(3, 14, 1, 4, 'brown').rect(12, 14, 1, 4, 'dbrown');
+    b.rect(4, 14, 8, 4, 'ink');
+    b.set(4, 14, 'dgreen').set(5, 14, 'mgreen').set(11, 14, 'dgreen').set(11, 17, 'pine');      // 틈으로 늘어진 잎
+    if (f === 1) { b.rect(5, 15, 2, 2, 'white').set(6, 16, 'ink'); b.rect(9, 15, 2, 2, 'white').set(9, 16, 'ink'); }
+    // 꼭대기 묶음
+    b.rect(6, 7, 5, 1, 'cream').rect(6, 8, 5, 1, 'khaki');
+    // 밑동 풀
+    for (const x of [1, 6, 10, 14]) b.set(x, 30, 'lgreen').set(x, 29, (px, py, c) => (c ? 'green' : undefined));
+    b.outline().shadow(8, 30.4, 8, 1.5);
+    return b;
+  }));
+
+  /* ── 돌 화덕 16×25, 4프레임 + 꺼진 모습 ── */
+  const OVEN_FLAMES = [
+    ['..e...', '..eO..', '.eOOe.', '.eOyOe', 'eOyYOe', 'eOYWyO', '.OYWYO'],
+    ['...e..', '.e.Oe.', '.eOOe.', 'eOyOe.', 'eOYyOe', 'OyWYOe', '.OYWYO'],
+    ['.e....', '.Oe.e.', '.eOeO.', '.eOyOe', 'eOyYOe', 'eOYWyO', '.OWYYO'],
+    ['....e.', '..e...', '.eOe..', '.eOOOe', 'eOyYOe', 'OyYWOe', '.OYWYO'],
+  ];
+  function stoneOvenBuf(fl, f) {
+    const b = new Buf(16, 28);
+    const darker = (c) => (c === 'lstone' ? 'stone' : c === 'stone' ? 'dstone' : c === 'dstone' ? 'ddstone' : undefined);
+    // 짧은 굴뚝(돔 한가운데)
+    b.rect(6, 6, 4, 3, 'stone').rect(6, 6, 1, 3, 'lstone').rect(9, 6, 1, 3, 'dstone');
+    b.rect(5, 4, 6, 2, 'lstone').rect(5, 5, 6, 1, 'stone').set(10, 4, 'stone').set(10, 5, 'dstone');
+    // 돌을 쌓은 둥근 몸통
+    const dome = new Buf(16, 28);
+    dome.ell(8, 14.5, 7, 7.4, 'stone').rect(1, 14, 14, 10, 'stone');
+    dome.map((x, y) => {
+      const row = (y - 7) >> 2, ry = (y - 7) & 3;
+      if (ry === 3) return 'dstone';                                  // 가로 줄눈
+      if ((x + [1, 4, 0, 3, 1][row % 5]) % 6 === 0) return 'dstone';  // 엇갈린 세로 줄눈
+      return ry === 0 ? 'lstone' : 'stone';
+    });
+    for (const p of [[2, 12, 3], [10, 16, 2], [1, 20, 2]]) dome.rect(p[0], p[1], p[2], 2, (x, y, c) => (c === 'stone' || c === 'lstone' ? 'dstone' : undefined)); // 짙은 돌 몇 개
+    dome.map((x, y, c) => (x >= 12 || (x >= 11 && y < 11) ? darker(c) : undefined));
+    b.blit(dome);
+    // 받침돌
+    b.rect(0, 24, 16, 3, 'stone').rect(0, 24, 16, 1, 'lstone').rect(0, 26, 16, 1, 'dstone').set(5, 25, 'dstone').set(11, 25, 'dstone').rect(14, 24, 2, 3, (x, y, c) => darker(c));
+    // 아치형 아궁이 + 둘레돌
+    const hole = (c, grow) => { b.rect(5 - grow, 17, 6 + grow * 2, 7, c).rect(6 - grow, 16 - grow, 4 + grow * 2, 1, c); if (grow) b.rect(5, 15, 6, 1, c).rect(7, 14, 2, 1, c); else b.rect(7, 15, 2, 1, c); };
+    hole('lstone', 1);
+    for (const p of [[4, 19], [4, 22], [11, 19], [11, 22], [5, 15], [10, 15], [6, 14], [9, 14]]) b.set(p[0], p[1], 'dstone');
+    b.rect(11, 16, 1, 8, (x, y, c) => darker(c));
+    hole('ink', 0);
+    b.rect(6, 19, 4, 5, 'night');
+    if (fl) {
+      b.grid(fl, 5, 17);
+      b.set(5, 23, 'ember').set(10, 23, 'ember');
+      b.set(4, 23, 'glow').set(11, 23, 'glow').set(4, 21, 'lyellow').rect(5, 24, 6, 1, 'glow').rect(6, 25, 4, 1, 'lyellow'); // 돌에 어린 불빛
+      b.set(f % 2 ? 7 : 8, 15, 'dred');
+    } else {
+      b.rect(5, 23, 6, 1, 'dstone').rect(6, 22, 4, 1, 'ddstone').set(7, 22, 'stone').set(8, 23, 'lstone').set(6, 23, 'bark').set(9, 22, 'bark'); // 재와 숯
+      b.set(9, 23, 'ember');
+    }
+    b.outline().shadow(8, 26.5, 8, 1.3);
+    return new Buf(16, 25).blit(b, 0, -3);                            // 위쪽 빈 줄을 잘라 16×25
+  }
+  furn('stone_oven', OVEN_FLAMES.map((fl, f) => stoneOvenBuf(fl, f)));
+  furn('stone_oven_out', stoneOvenBuf(null, 0));
+
+  /* ── 나무 그네 32×40 (통나무 A자 틀 + 밧줄에 매단 앉을판) ── */
+  {
+    const b = new Buf(32, 40);
+    for (const m of [0, 1]) {                                      // 양쪽 A자 다리 (m = 좌우 뒤집기)
+      const X = (x) => (m ? 31 - x : x);
+      for (let y = 8; y <= 34; y++) {                              // 뒷다리(짙고 가늘다)
+        const x = Math.round(5.4 + 2.4 * (y - 8) / 26);
+        b.set(X(x), y, m ? 'bark' : 'dbrown').set(X(x + 1), y, m ? 'dbrown' : 'bark');
+      }
+      b.rect(m ? 24 : 3, 25, 5, 2, 'brown').rect(m ? 24 : 3, 25, 5, 1, 'tan');   // 가로 버팀목
+      for (let y = 7; y <= 37; y++) {                              // 앞다리(굵은 통나무)
+        const x = Math.round(4 - 3 * (y - 7) / 30);
+        const c = m ? ['dbrown', 'brown', 'tan'] : ['tan', 'brown', 'dbrown'];   // 화면 왼쪽이 밝게
+        b.set(X(x), y, c[0]).set(X(x + 1), y, c[1]).set(X(x + 2), y, c[2]);
+      }
+    }
+    b.rect(1, 3, 30, 4, 'tan').rect(1, 3, 30, 1, 'khaki').rect(1, 5, 30, 1, 'brown').rect(1, 6, 30, 1, 'dbrown'); // 위 통나무
+    b.rect(1, 3, 2, 4, 'khaki').set(1, 4, 'cream').set(2, 5, 'tan').set(1, 6, 'tan').rect(29, 4, 2, 3, 'brown').set(30, 6, 'dbrown');
+    for (const x of [13, 17]) b.rect(x, 4, 2, 1, 'brown');
+    for (const x of [3, 7, 24, 28]) b.rect(x, 3, 1, 4, 'cream').set(x, 6, 'khaki');   // 밧줄로 묶은 자리
+    // 앉을판
+    b.rect(6, 27, 20, 4, 'tan').rect(6, 27, 20, 1, 'khaki').rect(6, 29, 20, 1, 'brown').rect(6, 30, 20, 1, 'dbrown');
+    b.rect(8, 27, 7, 1, 'cream').rect(13, 28, 6, 1, 'brown').set(6, 28, 'khaki').set(25, 28, 'brown').set(25, 27, 'tan');
+    // 밧줄
+    for (const x of [10, 21]) {
+      for (let y = 7; y <= 27; y++) b.set(x, y, (y % 3) ? 'cream' : 'khaki');
+      b.rect(x - 1, 7, 3, 2, 'cream').set(x + 1, 8, 'khaki').set(x - 1, 9, 'khaki');   // 위 매듭
+      b.rect(x - 1, 31, 3, 1, 'cream').set(x + 1, 31, 'khaki').set(x, 28, 'khaki');     // 판 아래 매듭
+    }
+    b.outline().shadow(16, 37.6, 16, 1.6);
+    furn('swing', b);
+  }
+
+  /* ── 통나무 벤치 32×18 (반으로 켠 통나무 + 받침 통나무 둘) ── */
+  {
+    const b = new Buf(32, 18);
+    for (const cx of [7, 25]) {                                    // 받침 통나무 마구리
+      b.ell(cx, 13, 3.2, 3.2, 'dbrown').ell(cx - 0.2, 12.8, 2.2, 2.2, 'khaki').ell(cx, 13, 1.2, 1.2, 'tan');
+      b.set(cx - 2, 11, 'brown');
+    }
+    b.rect(1, 9, 30, 4, 'brown');                                  // 껍질 쪽(둥근 아랫면)
+    b.rect(1, 9, 30, 1, 'tan').rect(2, 12, 28, 1, 'dbrown').set(1, 12, null).set(30, 12, null).rect(29, 10, 2, 2, 'dbrown');
+    for (const p of [[5, 10, 3], [12, 11, 4], [19, 10, 3], [24, 11, 3]]) b.rect(p[0], p[1], p[2], 1, 'dbrown');
+    b.rect(1, 6, 30, 3, 'khaki').rect(2, 6, 27, 1, 'cream').rect(1, 8, 30, 1, 'tan');  // 켠 면(앉는 자리)
+    for (const p of [[4, 7, 6], [14, 7, 9], [26, 7, 3]]) b.rect(p[0], p[1], p[2], 1, 'tan');
+    b.set(30, 6, 'tan').set(30, 7, 'tan').set(10, 7, 'brown').set(22, 7, 'brown');
+    b.rect(1, 9, 2, 3, 'khaki').set(1, 10, 'tan').set(2, 11, 'tan');                    // 왼쪽 마구리
+    b.outline().shadow(16, 16.4, 15.5, 1.5);
+    furn('log_bench', b);
+  }
+
+  /* ── 사슴뿔 장식 16×16 (벽걸이) ── */
+  furn('antler_mount', gbo([
+    '................',
+    '.c..c......c..c.',
+    '.c..c......c..c.',
+    '.ch.c......c.hc.',
+    '..hcc..c...cch..',
+    '...hc..c.c.ch...',
+    '...hhc.c.cchh...',
+    '....hc....ch....',
+    '.....hbttbh.....',
+    '....bttttttd....',
+    '....bthttttd....',
+    '....btttttbd....',
+    '.....bttbbd.....',
+    '......bbdd......',
+    '.......dd.......',
+    '................',
+  ]));
+
+  /* ── 유리병 편지 16×16 (모래에 반쯤 박힌 코르크 마개 병 + 돌돌 만 종이) ── */
+  nat('bottle', sh(gbo([
+    '................',
+    '...........tb...',
+    '...........tb...',
+    '..........fL....',
+    '..........fL....',
+    '.........fLLa...',
+    '........fWLLas..',
+    '........fLccas..',
+    '.......fWcrcas..',
+    '.......fLccaas..',
+    '......fLLLaas...',
+    '......fLLaaas...',
+    '....nnnLaaasnn..',
+    '...nnnnnuunnnnu.',
+    '...unnuuwwuuuw..',
+    '................',
+  ], null, [
+    '................',
+    '................',
+    '................',
+    '.....W..........',
+    '....WWW.......W.',
+    '.....W..........',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+  ]), 6, 1.6));
 
   /* ════════════════ 4. 아이템 아이콘 (i_<id>, 16×16, anchor 'tl') ════════════════ */
   /** rows: 속 색만 그린 격자(외곽선 자동). over: 외곽선 뒤에 얹는 격자(김·낚싯줄·반짝임) */
@@ -2018,4 +2346,158 @@
     '................',
     '................',
   ]);
+
+  /* ════════════════ 4-2. 2차 확장 아이콘 ════════════════ */
+  icon('smoked_fish', [       // 훈제 생선: 장대에 나란히 매단 노릇한 생선 두 마리
+    '.tttttttttttttb.',
+    '...OO......OO...',
+    '..OkOb....OkOb..',
+    '..yOObb...yOObb.',
+    '..yOObb...yOObb.',
+    '..yObOb...yObOb.',
+    '..yOObb...yOObb.',
+    '..yObOb...yObOb.',
+    '...yOb.....yOb..',
+    '...yOb.....yOb..',
+    '....O.......O...',
+    '...bOb.....bOb..',
+    '..bb.bb...bb.bb.',
+  ]);
+  icon('jerky', [             // 육포: 구불구불 말린 고기 두 가닥
+    '.RRRR....RRRR...',
+    '.RrrrRRRRrrrrRR.',
+    '.RrirrrrrrirrrR.',
+    '.RRRrrrRRRrrcrR.',
+    '....RRR...RRRRR.',
+    '................',
+    '..RRRR....RRRR..',
+    '.RRrrrRRRRrrrRR.',
+    '.RrcrirrrrrirrR.',
+    '.RrrRRrrrRRrrRR.',
+    '.RRR..RRR..RRR..',
+  ], null, { R: 'dbrown', r: 'dred', i: 'red', c: 'tan' });
+  icon('antler', [            // 사슴뿔: 가지가 셋 뻗은 뿔 하나
+    '..........c.....',
+    '......c...c..c..',
+    '......c..cc..c..',
+    '..c...cc.ch.cc..',
+    '..c....cchhcc...',
+    '..cc...cchhh....',
+    '...cc.cchh......',
+    '...hccchh.......',
+    '....hhhh........',
+    '...hhh..........',
+    '..thh...........',
+    '.ttt............',
+    '..t.............',
+  ]);
+
+  /* ── 물고기 6종 (머리가 왼쪽) ── */
+  icon('rockfish', [          // 우럭: 거무스름하고 통통, 가시 등지느러미, 큰 입
+    '....3.3.3.3.....',
+    '...343434343....',
+    '..444N444N444.4.',
+    '.44yk4N444N4444.',
+    '.4444444N444444.',
+    '.k4334443344.44.',
+    '..2233332233..4.',
+    '...22222222.....',
+    '.....3..3.......',
+  ]);
+  icon('puffer', [            // 복어: 동그란 몸에 가시
+    '....c..c..c.....',
+    '....hhhhhhh.....',
+    '..chhdhhhdhhc...',
+    '..hhhhhdhhhhh.h.',
+    '.chkWhhhhhdhhhh.',
+    '..hkkhhhhhhhhhh.',
+    '.iWWWhhhhhhhW.h.',
+    '..WWWWWWWWWWW...',
+    '..cWWWWWWWWWc...',
+    '....WWWWWWW.....',
+    '....c..c..c.....',
+  ]);
+  icon('seabass', [           // 농어: 길쭉한 은빛 몸, 가시 등지느러미, 큰 입
+    '.....3.3.3......',
+    '....33333..33...',
+    '..NNNNNNNNNNN.3.',
+    '.N1k11N1N1N1NN3.',
+    '.111111111111N3.',
+    '.WWWWWWWWWWW.33.',
+    '..3WWWWWWW....3.',
+    '.....3...3......',
+  ]);
+  icon('octopus', [           // 문어: 둥근 머리와 말린 다리
+    '.....vvvvv......',
+    '....vvvvvvv.....',
+    '...vviivvvvv....',
+    '...vivvvvvvv....',
+    '...vvvvvvvvv....',
+    '...vWkvvvWkv....',
+    '...vvvvvvvvv....',
+    '..vvvvvvvvvvv...',
+    '.vv.vv.vv.vvvv..',
+    '.v..v..v...v.v..',
+    '.vi.vi.vi..v.vi.',
+    '..v..v..vv.i..v.',
+  ]);
+  icon('trout', [             // 송어: 점박이 등, 분홍 옆줄
+    '.....GGG........',
+    '...GGmmmGG....G.',
+    '..GmGmmGmmG..GG.',
+    '.mmkmmGmmGmmGGG.',
+    '.iiiiiiiiiiiiG..',
+    '.cckcccckccc.GG.',
+    '..ccccccccc...G.',
+    '....tc..t.......',
+  ]);
+  icon('eel', [               // 뱀장어: 구불구불 긴 몸
+    '..KKKKK.........',
+    '.KcdddKKKK......',
+    '.hhhhddddKK.....',
+    '....hhhhddK.....',
+    '.......hhdK.....',
+    '.....KKddd......',
+    '...KKdddhh......',
+    '..KKddhh........',
+    '..Kdh.......K...',
+    '..Kddd.....KK...',
+    '...hdddKKKKd....',
+    '....hhhhhhh.....',
+  ]);
+
+  /* ── 덤: 16×16으로 줄이면 뭉개지는 새 가구 2종의 전용 아이콘 ── */
+  icon('smokehouse', [
+    '..........11....',
+    '.......bb.12....',
+    '......bttb12....',
+    '.....bthhdb2....',
+    '....bthhhhdb....',
+    '...bthddddhdb...',
+    '..bthhhhhhhhdb..',
+    '.bbhhhhhhhhhhdd.',
+    '..thhbbObbhht...',
+    '..thhbbObbhht...',
+    '..thhbbybbhtt...',
+    '..thhbbybbhtt...',
+    '..122bbybb233...',
+    '..111bOyOb223...',
+  ]);
+  icon('hunting_hide', [
+    '.....b....b.....',
+    '......b..b......',
+    '......cccc......',
+    '....mggggmhh....',
+    '...mgllggmhht...',
+    '..hhmggggmhhtt..',
+    '..tbbbbbbbbbbd..',
+    '..hbkkkkkkkkdt..',
+    '..hbkkkkkkkkdt..',
+    '..hbbbbbbbbbdt..',
+    '.mgghhhhmggmtt..',
+    '.gllghhmgllgmt..',
+    '.mggmhhhmggmmt..',
+    '.hmmhhthhmmhtt..',
+  ]);
 })();
+

@@ -20,6 +20,8 @@ const page = await ctx.newPage();
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message + ' ' + (e.stack || '').split('\n').slice(0, 3).join(' | ')));
+// 폰트 CDN은 이 작업 환경에서 막혀 있으므로 로컬 fonts/ 로 대신 응답한다(shot.mjs와 같은 방식)
+await page.route('**/cdn.jsdelivr.net/**', (r) => { const f = path.join(root, 'fonts', path.basename(new URL(r.request().url()).pathname)); r.fulfill({ path: f, contentType: 'font/woff2' }).catch(() => r.abort()); });
 await page.goto(pathToFileURL(path.join(root, pageFile)).href + query);
 await page.waitForTimeout(500);
 
@@ -323,7 +325,8 @@ await run('낚시', async () => {
     return got;
   });
   const ids = Object.keys(kinds);
-  check('연못·밤에는 연못 물고기만(은어 제외)', ids.length > 0 && ids.every((id) => ['crucian', 'carp', 'catfish', 'goldcarp'].includes(id)), kinds);
+  // 2차 확장으로 뱀장어(밤 연못)가 늘었다. 낮 물고기(은어·송어)는 안 나와야 한다
+  check('연못·밤에는 연못 물고기만(은어·송어 제외)', ids.length > 0 && ids.every((id) => ['crucian', 'carp', 'catfish', 'goldcarp', 'eel'].includes(id)), kinds);
 });
 
 /* ───────── 4. 사냥 ───────── */
@@ -918,6 +921,713 @@ await run('모드별 정지', async () => {
     return { fast, slowv };
   });
   check('속도 약 62px/s, 배고프면 느려짐', Math.abs(slow.fast - 62) < 3 && slow.slowv < slow.fast * 0.7, slow);
+});
+
+/* ═════════ 2차 확장 ═════════ */
+
+/* ───────── 11. 불과 장작 ───────── */
+await run('불과 장작', async () => {
+  await fresh();
+  const setup = await ev(() => {
+    const g = G.debug.game;
+    g.noSpawn(true); g.clearAnimals();
+    const o = T.open(6);
+    g.tp(o.tx, o.ty); g.face('right');
+    const fire = G.world.place('campfire', o.tx + 1, o.ty);
+    window.FIRE = fire; window.SPOT = o;
+    T.opened = [];
+    G.bus.on('ui:open', (x) => T.opened.push(x));
+    return { placed: !!fire, fuel: fire && fire.fuel, hint: T.hint(), lit: fire && G.fire.isLit(fire) };
+  });
+  check('놓은 모닥불은 8시간 켜진 상태, 힌트 = 요리하기', setup.placed && setup.fuel === 480 && setup.lit && setup.hint === '요리하기', setup);
+
+  // 꺼진 불 + 땔감 없음
+  const none = await ev(() => {
+    const g = G.debug.game;
+    FIRE.fuel = 0;
+    delete G.state.inv.branch; delete G.state.inv.wood;
+    const hint = T.hint();
+    T.toasts.length = 0; T.opened.length = 0;
+    T.tap('act'); g.step(0.4);
+    return { hint, toasts: T.toasts.slice(), opened: T.opened.slice(), mode: G.mode, fuel: FIRE.fuel, target: G.target === FIRE };
+  });
+  check('꺼진 불 앞 힌트 = 장작 넣기', none.hint === '장작 넣기', none.hint);
+  check('땔감이 없으면 안내만, 요리 패널은 안 열림', none.toasts.includes('나무나 나뭇가지가 필요해요') && none.opened.length === 0 && none.mode === 'play' && none.fuel === 0, none);
+
+  // 나뭇가지로 다시 피움
+  const relit = await ev(() => {
+    const g = G.debug.game;
+    G.inv.add('branch', 2, true);
+    T.toasts.length = 0; T.opened.length = 0;
+    let fed = null; const h = G.bus.on('fire:fed', (e) => { fed = { relit: e.relit, same: e.obj === FIRE }; });
+    T.tap('act'); g.step(0.5);
+    G.bus.off('fire:fed', h);
+    return { toasts: T.toasts.slice(), opened: T.opened.slice(), fuel: FIRE.fuel, lit: G.fire.isLit(FIRE), branch: G.state.inv.branch | 0, fed, stat: G.state.stats.fuel, hint: T.hint(), look: G.furnLook(FIRE).lit };
+  });
+  check('장작 넣기 → 다시 켜짐(나뭇가지 1개 = 1시간), 패널은 아직 안 열림', relit.lit && relit.look && relit.fuel > 55 && relit.fuel <= 60 && relit.branch === 1 && relit.opened.length === 0 && relit.fed && relit.fed.relit && relit.fed.same && relit.stat === 1, relit);
+  check('토스트 "불을 다시 피웠어요", 힌트는 다시 요리하기', relit.toasts.includes('불을 다시 피웠어요') && relit.hint === '요리하기', { toasts: relit.toasts, hint: relit.hint });
+
+  // 켜진 불: G.target 을 넣고 요리 패널
+  const cook = await ev(() => {
+    G.target = null; T.opened.length = 0;
+    T.tap('act');
+    return { opened: T.opened.slice(), target: G.target === FIRE, mode: G.mode };
+  });
+  check('켜진 불 → G.target = 불, ui:open cook', cook.opened.length === 1 && cook.opened[0] === 'cook' && cook.target && (cook.mode === 'panel' || !(await ev(() => !!G.ui))), cook);
+  await ev(() => { if (G.debug.ui && G.debug.ui.close) G.debug.ui.close(); if (G.mode !== 'play') G.setMode('play'); G.input.clear(); });
+
+  // 불이 꺼지면 한 번만 알림(여러 개가 같이 꺼져도)
+  const out = await ev(() => {
+    const g = G.debug.game;
+    const f2 = G.world.place('campfire', SPOT.tx + 3, SPOT.ty);
+    FIRE.fuel = 1; f2.fuel = 1.2;
+    T.toasts.length = 0;
+    let n = 0; const h = G.bus.on('fire:out', () => n++);
+    g.step(2); // 3분 경과
+    G.bus.off('fire:out', h);
+    const r = { events: n, toasts: T.toasts.filter((t) => t.includes('꺼졌어요')), fuel: [FIRE.fuel, f2.fuel], lit: G.fire.isLit(FIRE), hint: T.hint(), sprite: G.furnLook(FIRE).sprite };
+    G.world.unplace(f2);
+    return r;
+  });
+  check('fire:out 2건이어도 토스트는 1번 "모닥불이 꺼졌어요. 장작을 넣어 주세요."', out.events === 2 && out.toasts.length === 1 && out.toasts[0] === '모닥불이 꺼졌어요. 장작을 넣어 주세요.' && !out.lit && out.hint === '장작 넣기' && out.sprite === 'f_campfire_out', out);
+
+  // 불멍은 켜진 불만
+  const gaze = await ev(() => {
+    const g = G.debug.game, o = SPOT;
+    const seat = G.world.place('log_seat', o.tx + 1, o.ty + 1) || G.world.place('log_seat', o.tx + 1, o.ty - 1);
+    g.tpx(seat.tx * 16 - 6, seat.ty * 16 + 12); g.face('right');
+    const hintOut = T.hint();
+    G.state.player.energy = 40;
+    T.tap('act'); g.step(0.1); g.step(4);
+    const a = { sit: g.info().player.sit, fire: g.info().player.fire, e: G.state.player.energy };
+    // 앉은 채로 불이 켜지면(누가 장작을 넣었다 치고) 불멍이 된다
+    FIRE.fuel = 300; G.state.player.energy = 40; g.step(4);
+    const b = { fire: g.info().player.fire, e: G.state.player.energy };
+    G.input.setStick(-1, 0); g.step(0.4); G.input.setStick(0, 0);
+    g.tpx(seat.tx * 16 - 6, seat.ty * 16 + 12); g.face('right');
+    const hintLit = T.hint();
+    return { seat: !!seat, hintOut, a, b, hintLit };
+  });
+  check('꺼진 불 곁 의자: 힌트 앉기, 기력 +1.5/초(불멍 아님)', gaze.seat && gaze.hintOut === '앉기' && gaze.a.sit && !gaze.a.fire && Math.abs(gaze.a.e - 46) < 0.5, gaze);
+  check('불이 켜지면 불멍(+3/초), 힌트 불멍하기', gaze.b.fire && Math.abs(gaze.b.e - 52) < 0.6 && gaze.hintLit === '불멍하기', gaze);
+
+  // 반려동물은 켜진 불 곁에서만 잔다
+  const nap = await ev(() => {
+    const g = G.debug.game, pet = G.game.pet;
+    g.setTime(22);
+    FIRE.fuel = 0;
+    const p = G.state.player;
+    const put = () => { pet.x = p.x - 14; pet.y = p.y; pet.state = 'sit'; pet.rest = 0; pet.alert = null; };
+    put(); g.step(6);
+    const off = { state: g.info().pet.state, d: Math.hypot(pet.x - (FIRE.tx * 16 + 8), pet.y - (FIRE.ty * 16 + 8)) };
+    FIRE.fuel = 300; put(); g.step(6);
+    const on = g.info().pet.state;
+    g.setTime(10);
+    return { off, on };
+  });
+  check('밤: 꺼진 불 곁에서는 안 자고, 켜진 불 곁에서는 잠듦', nap.off.state !== 'sleep' && nap.off.d < 64 && nap.on === 'sleep', nap);
+});
+
+/* ───────── 12. 덫·훈제소·유리병 ───────── */
+await run('덫·훈제소·유리병', async () => {
+  await fresh();
+  const trap = await ev(() => {
+    const g = G.debug.game;
+    g.noSpawn(true); g.clearAnimals();
+    const o = T.open(6); window.SPOT = o;
+    g.tp(o.tx, o.ty); g.face('right');
+    const snare = G.world.place('snare', o.tx + 1, o.ty);
+    window.SNARE = snare;
+    const hint0 = T.hint();
+    T.toasts.length = 0;
+    T.tap('act'); g.step(0.4);
+    const empty = { toasts: T.toasts.slice(), trapStat: G.state.stats.trap | 0 };
+    // 다음 날 아침 토끼가 걸렸다 치고
+    snare.catch = 'rabbit';
+    g.step(2.6);
+    const hint1 = T.hint(), frame = G.furnLook(snare).frame;
+    const inv0 = Object.assign({}, G.state.inv);
+    T.toasts.length = 0;
+    T.tap('act'); g.step(0.5);
+    const got = {};
+    for (const k in G.state.inv) if ((G.state.inv[k] | 0) !== (inv0[k] | 0)) got[k] = (G.state.inv[k] | 0) - (inv0[k] | 0);
+    return { placed: !!snare, hint0, empty, hint1, frame, got, catch: snare.catch, toasts: T.toasts.slice(), stat: G.state.stats.trap, hint2: T.hint(), sfx: T.sfx.some((e) => e.name === 'trap') };
+  });
+  check('빈 덫: 힌트 "덫 살펴보기", 안내 토스트', trap.placed && trap.hint0 === '덫 살펴보기' && trap.empty.toasts.includes('아직 비어 있어요. 내일 아침에 다시 봐요.') && trap.empty.trapStat === 0, trap);
+  check('잡힌 덫: 힌트 "덫 확인하기", 모습은 프레임 1', trap.hint1 === '덫 확인하기' && trap.frame === 1, [trap.hint1, trap.frame]);
+  check('collect → 가방 증가(생고기 1), catch null, stats.trap 1', trap.got.meat_raw === 1 && trap.catch === null && trap.stat === 1 && Object.keys(trap.got).every((k) => trap.got[k] > 0), trap.got);
+  check('토스트 "덫에 토끼가 걸렸어요! 생고기 1 …" + trap 효과음, 다시 살펴보기로', trap.toasts.length === 1 && trap.toasts[0].startsWith('덫에 토끼가 걸렸어요! 생고기 1') && trap.sfx && trap.hint2 === '덫 살펴보기', trap.toasts);
+
+  // 강아지는 뭔가 걸린 덫 곁에서 한 번 알려 준다
+  const sniff = await ev(() => {
+    const g = G.debug.game, pet = G.game.pet;
+    G.state.pet.affection = 25; g.step(1.5);
+    pet.alertCd = 0; pet.alert = null;
+    g.step(0.3);
+    const before = g.info().pet.alert;
+    SNARE.catch = 'pheasant';
+    g.step(0.3);
+    const first = g.info().pet.alert;
+    g.step(1.5); pet.alertCd = 0; g.step(0.5);
+    const again = g.info().pet.alert;
+    SNARE.catch = null;
+    G.state.pet.affection = 0;
+    return { before, first, again };
+  });
+  check('강아지가 걸린 덫을 한 번만 알림', sniff.before === null && sniff.first === 'bang' && sniff.again === null, sniff);
+
+  // 훈제소
+  const smoke = await ev(() => {
+    const g = G.debug.game, o = SPOT;
+    G.world.unplace(SNARE);
+    const sm = G.world.place('smokehouse', o.tx + 1, o.ty);
+    window.SMOKER = sm;
+    g.tp(o.tx, o.ty); g.face('right'); g.step(0.2);
+    const hint0 = T.hint();
+    const opened = []; const h = G.bus.on('ui:open', (x) => opened.push(x));
+    G.target = null;
+    T.tap('act');
+    G.bus.off('ui:open', h);
+    return { placed: !!sm, hint0, opened, target: G.target === sm, mode: G.mode, ui: !!G.ui };
+  });
+  check('훈제소: 힌트 "훈제소 열기" → G.target = 훈제소, ui:open smoke', smoke.placed && smoke.hint0 === '훈제소 열기' && smoke.opened.length === 1 && smoke.opened[0] === 'smoke' && smoke.target, smoke);
+  await ev(() => { if (G.debug.ui && G.debug.ui.close) G.debug.ui.close(); if (G.mode !== 'play') G.setMode('play'); G.input.clear(); });
+  // 패널을 여는 것은 UI 섹터 몫: UI가 smoke 패널을 알면 mode 까지 확인하고, 아직 없으면 이벤트·G.target 까지만 본다
+  const uiSmoke = await ev(() => { if (!G.debug.ui || !G.debug.ui.open) return null; const ok = G.debug.ui.open('smoke') !== false && G.mode === 'panel'; if (G.debug.ui.close) G.debug.ui.close(); if (G.mode !== 'play') G.setMode('play'); G.input.clear(); return ok; });
+  if (uiSmoke) check('훈제소 act → 훈제 패널이 열림(mode = panel)', smoke.mode === 'panel', smoke.mode);
+  else console.log('  (참고) UI에 smoke 패널이 아직 없어 mode = panel 확인은 건너뜀 — ui:open smoke 이벤트와 G.target 은 확인됨');
+  const smoke2 = await ev(() => {
+    const g = G.debug.game;
+    G.inv.add('mackerel', 1, true);
+    const put = G.smoke.put(SMOKER, 'mackerel');
+    T.toasts.length = 0;
+    const hintBusy = T.hint();
+    g.skipHours(3.1);
+    g.step(0.2);
+    return { put, hintBusy, hintDone: T.hint(), toasts: T.toasts.filter((t) => t.includes('훈제')), ready: G.smoke.ready(SMOKER) };
+  });
+  check('훈제가 끝나면 토스트 "훈제가 다 됐어요." + 힌트 "훈제 꺼내기"', smoke2.put && smoke2.hintBusy === '훈제소 열기' && smoke2.ready === 1 && smoke2.hintDone === '훈제 꺼내기' && smoke2.toasts.length === 1 && smoke2.toasts[0] === '훈제가 다 됐어요.', smoke2);
+
+  // 유리병 편지
+  const bottle = await ev(() => {
+    const g = G.debug.game;
+    const n0 = G.world.nodes.filter((n) => n.type === 'bottle').length;
+    const at = T.near('bottle');
+    if (!at) return { n0, at };
+    const hint = T.hint();
+    const inv0 = JSON.stringify(G.state.inv);
+    const found = []; const h = G.bus.on('blueprint:found', (b) => found.push(b.id));
+    T.toasts.length = 0;
+    T.tap('act'); g.step(0.6);
+    G.bus.off('blueprint:found', h);
+    return { n0, at, hint, found, count: G.blueprints.count(), gone: !G.world.nodeAt(at.tx, at.ty), left: G.world.nodes.filter((n) => n.type === 'bottle').length,
+      sameInv: JSON.stringify(G.state.inv) === inv0, toasts: T.toasts.slice(), stat: G.state.stats.blueprint, unlocked: G.craft.unlocked(G.RECIPES.find((r) => r.id === 'hunting_hide')) };
+  });
+  check('유리병 4개가 섬에 있고 곁에 설 수 있음, 힌트 "유리병 줍기"', bottle.n0 === 4 && !!bottle.at && bottle.hint === '유리병 줍기', bottle);
+  check('줍기 → 설계도 1개(blueprint:found), 노드 사라짐', bottle.count === 1 && bottle.found.length === 1 && bottle.found[0] === 'hunt' && bottle.gone && bottle.left === 3 && bottle.stat === 1 && bottle.unlocked, bottle);
+  check('드롭 지급 없음 · 게임플레이 토스트 없음(UI 배너가 알림)', bottle.sameInv && bottle.toasts.length === 0, bottle.toasts);
+});
+
+/* ───────── 13. 새 동물·늑대 ───────── */
+await run('새 동물·늑대', async () => {
+  await fresh();
+  const fauna = await ev(() => {
+    const pondNear = (a) => { const cx = Math.floor(a.x / 16), cy = Math.floor(a.y / 16); for (let y = cy - 3; y <= cy + 3; y++) for (let x = cx - 3; x <= cx + 3; x++) if (G.world.waterKind(x, y) === 'pond') return true; return false; };
+    const an = G.game.animals;
+    const ducks = an.filter((a) => a.kind === 'duck');
+    return { ducks: ducks.length, pond: ducks.every(pondNear), deer: an.filter((a) => a.kind === 'deer').length, wolf: an.filter((a) => a.kind === 'wolf').length,
+      hasSpr: ['deer_side', 'deer_idle', 'duck_side', 'duck_idle', 'wolf_side', 'wolf_idle', 'fx_track'].filter((n) => !G.sprites.has(n)) };
+  });
+  check('오리는 연못에서 3칸 안에만 나타남', fauna.ducks >= 1 && fauna.ducks <= 3 && fauna.pond, fauna);
+  check('사슴이 있고(최대 2), 낮에는 늑대 없음', fauna.deer >= 1 && fauna.deer <= 2 && fauna.wolf === 0, fauna);
+  if (fauna.hasSpr.length) console.log('  (참고) 아직 없는 스프라이트:', fauna.hasSpr.join(', '));
+
+  // 숲 한가운데로
+  const forest = await ev(() => {
+    const g = G.debug.game, m = G.world.map;
+    const door = G.world.homeDoor();
+    let best = null, bs = -1;
+    for (let ty = 3; ty < m.h - 3; ty++) for (let tx = 3; tx < m.w - 3; tx++) {
+      if (G.world.tile(tx, ty) !== G.T.FOREST || !T.standable(tx, ty)) continue;
+      let n = 0;
+      for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) if (G.world.tile(tx + i, ty + j) === G.T.FOREST) n++;
+      const sc = n + Math.min(20, Math.hypot(tx - door.tx, ty - door.ty)) * 0.1;
+      if (sc > bs) { bs = sc; best = { tx, ty }; }
+    }
+    if (best) g.tp(best.tx, best.ty);
+    return best;
+  });
+  check('숲 속 자리 찾음', !!forest, forest);
+
+  // 평화 모드면 밤에도 늑대 없음
+  const peace = await ev(() => {
+    const g = G.debug.game;
+    g.noSpawn(false);
+    G.state.settings.peace = true;
+    G.debug.night();
+    g.wolfCd(0);
+    let max = 0;
+    for (let i = 0; i < 24; i++) { g.step(0.5); g.wolfCd(0); max = Math.max(max, G.game.animals.filter((a) => a.kind === 'wolf').length); }
+    return { max, dark: G.time.darkness(), hour: G.time.hour() };
+  });
+  check('G.debug.night() → 밤 22시대', peace.dark > 0.8 && peace.hour >= 22 && peace.hour < 23, peace);
+  check('평화 모드: 밤 숲에서도 늑대 0마리(12초)', peace.max === 0, peace);
+
+  // 평화 모드를 끄면 밤 숲에 한 마리
+  const night = await ev(() => {
+    const g = G.debug.game;
+    G.state.settings.peace = false;
+    G.debug.night(); g.wolfCd(0);
+    let t = 0, w = null;
+    while (t < 12 && !w) { g.step(0.25); t += 0.25; w = G.game.animals.find((a) => a.kind === 'wolf'); }
+    if (!w) return { t };
+    const p = G.state.player;
+    const r = { t, tile: G.world.tile(Math.floor(w.x / 16), Math.floor((w.y - 4) / 16)) === G.T.FOREST, dist: Math.hypot(w.x - p.x, w.y - p.y), view: Math.max(G.view.w, G.view.h) / 2 };
+    // 계속 기다려도 한 마리뿐, 20~30초에 한 번쯤 울음소리
+    T.sfx.length = 0;
+    let max = 1, howls = 0;
+    G.state.inv.handlamp = 1; // 랜턴을 들고 있으면 닿지 못하므로 오래 지켜볼 수 있다
+    for (let i = 0; i < 70; i++) { g.step(0.5); g.wolfCd(0); G.debug.night(); max = Math.max(max, G.game.animals.filter((a) => a.kind === 'wolf').length); howls += T.sfx.filter((e) => e.name === 'howl').length; T.sfx.length = 0; }
+    delete G.state.inv.handlamp;
+    r.max = max; r.howls = howls;
+    return r;
+  });
+  check('밤 숲에 늑대 등장(숲 타일, 화면 밖에서)', night.tile === true && night.dist > night.view, night);
+  check('늑대는 한 번에 한 마리, 35초 동안 howl 1~3번', night.max === 1 && night.howls >= 1 && night.howls <= 3, night);
+
+  // 켜진 모닥불 7칸 안으로는 못 들어옴
+  const ward = await ev(() => {
+    const g = G.debug.game;
+    g.noSpawn(true); g.clearAnimals();
+    G.state.pet.affection = 0;
+    const o = T.open(8); window.SPOT = o;
+    g.tp(o.tx, o.ty); g.face('right');
+    const fire = G.world.place('campfire', o.tx + 2, o.ty);
+    window.FIRE = fire;
+    G.debug.night();
+    g.step(1.5);
+    const pet = G.game.pet; pet.alert = null;
+    T.sfx.length = 0; T.toasts.length = 0;
+    const sp = G.debug.spawn('wolf', -110, 0); // 기척을 느끼는 거리(120px) 안
+    g.step(0.3);
+    const warn = { alert: g.info().pet.alert, dir: g.info().pet.dir, bark: T.sfx.filter((e) => e.name === 'bark').length };
+    const fx = fire.tx * 16 + 8, fy = fire.ty * 16 + 8;
+    const e0 = G.state.player.energy;
+    let min = 1e9, minP = 1e9, stalk = false, speed = 0;
+    for (let i = 0; i < 300; i++) {
+      const w0 = G.game.animals.find((a) => a.kind === 'wolf');
+      const bx = w0 ? w0.x : 0, by = w0 ? w0.y : 0;
+      g.step(0.1); G.debug.night();
+      const w = G.game.animals.find((a) => a.kind === 'wolf');
+      if (!w) break;
+      min = Math.min(min, Math.hypot(w.x - fx, w.y - fy));
+      minP = Math.min(minP, Math.hypot(w.x - G.state.player.x, w.y - (G.state.player.y - 5)));
+      if (w.state === 'stalk') { stalk = true; speed = Math.max(speed, Math.hypot(w.x - bx, w.y - by) / 0.1); }
+    }
+    return { spawned: !!sp, warn, min, minP, stalk, speed, lost: e0 - G.state.player.energy, toasts: T.toasts.slice(), wolf: !!G.game.animals.find((a) => a.kind === 'wolf') };
+  });
+  check('강아지가 10칸 안의 늑대를 보고 짖어 알림', ward.warn.alert === 'bang' && ward.warn.dir === 'left' && ward.warn.bark >= 1, ward.warn);
+  check('켜진 모닥불 7칸(112px) 안으로는 못 들어옴(30초) — 경계까지는 다가옴', ward.spawned && ward.wolf && ward.stalk && ward.min >= 111 && ward.min < 135, { min: +ward.min.toFixed(1), minP: +ward.minP.toFixed(1), stalk: ward.stalk });
+  check('따라오는 속도는 걷는 속도의 60% 이하(≤37px/s)', ward.speed > 5 && ward.speed <= 37.5, +ward.speed.toFixed(1));
+  check('불빛 곁에서는 놀라지 않음(기력 그대로)', ward.lost < 0.01 && !ward.toasts.some((t) => t.includes('늑대')), { lost: ward.lost, toasts: ward.toasts });
+
+  // 불이 꺼지면 다가와 닿는다 → 기력만 줄고, 잃는 것 없음
+  const touch = await ev(() => {
+    const g = G.debug.game;
+    // (경계에서 한참 서성인 늑대는 흥미를 잃고 숲으로 돌아가므로 새로 놓는다)
+    g.clearAnimals(); G.debug.night();
+    G.debug.spawn('wolf', -110, 0);
+    FIRE.fuel = 0;
+    G.state.player.energy = 80;
+    G.inv.add('wood', 5, true);
+    const inv0 = JSON.stringify(G.state.inv), day0 = G.state.time.day;
+    T.toasts.length = 0; T.sfx.length = 0;
+    let t = 0, hit = false;
+    while (t < 40 && !hit) { g.step(0.1); t += 0.1; G.debug.night(); hit = T.toasts.some((x) => x.includes('늑대')); }
+    const w = G.game.animals.find((a) => a.kind === 'wolf');
+    const r = { hit, t, energy: G.state.player.energy, sameInv: JSON.stringify(G.state.inv) === inv0, mode: G.mode, day: G.state.time.day === day0, map: G.state.player.map,
+      toast: T.toasts.find((x) => x.includes('늑대')), hurt: T.sfx.some((e) => e.name === 'hurt'), bark: T.sfx.some((e) => e.name === 'bark'), petAlert: g.info().pet.alert,
+      wolfState: w && w.state, cd: g.wolfCd() };
+    g.step(9); G.debug.night();
+    r.gone = !G.game.animals.some((a) => a.kind === 'wolf');
+    r.mode2 = G.mode; r.energy2 = G.state.player.energy;
+    // 재등장 대기 중에는 밤 숲이어도 안 나타난다
+    g.noSpawn(false); g.step(6); G.debug.night();
+    r.respawn = G.game.animals.some((a) => a.kind === 'wolf');
+    g.noSpawn(true);
+    return r;
+  });
+  check('불이 꺼지면 다가와 닿음 → 토스트 + hurt 소리', touch.hit && touch.toast === '늑대에 깜짝 놀랐어요! 불빛 곁이 안전해요.' && touch.hurt, touch);
+  check('접촉: 기력만 −15, 인벤토리 불변, mode·날짜·맵 그대로', Math.abs(touch.energy - 65) < 0.5 && touch.sameInv && touch.mode === 'play' && touch.day && touch.map === 'island', touch);
+  check('반려동물이 짖고, 늑대는 달아나 사라짐', touch.bark && touch.petAlert === 'bang' && touch.wolfState === 'leave' && touch.gone && touch.mode2 === 'play', touch);
+  check('재등장은 90초 이상 뒤(대기 중에는 안 나옴)', touch.cd >= 90 && !touch.respawn, { cd: touch.cd, respawn: touch.respawn });
+
+  // 기력이 바닥이어도 쓰러지지 않는다
+  const low = await ev(() => {
+    const g = G.debug.game;
+    G.state.player.energy = 6; G.state.player.hunger = 80;
+    const day0 = G.state.time.day;
+    T.toasts.length = 0;
+    G.debug.spawn('wolf', 26, 0);
+    // (늑대는 발견하면 1~2초 노려보다가 다가온다)
+    for (let i = 0; i < 60 && !T.toasts.some((x) => x.includes('늑대')); i++) { g.step(0.1); G.debug.night(); }
+    const e = G.state.player.energy;
+    g.step(2);
+    const r = { hit: T.toasts.some((x) => x.includes('늑대')), e, mode: G.mode, day: G.state.time.day === day0, map: G.state.player.map, collapsed: T.toasts.some((x) => x.includes('잠들었')) };
+    G.state.player.energy = 90;
+    g.clearAnimals();
+    return r;
+  });
+  check('기력 6에서 닿아도 0 미만·기절 없음(1 남김)', low.hit && low.e >= 0.9 && low.e <= 1.01 && low.mode === 'play' && low.day && low.map === 'island' && !low.collapsed, low);
+
+  // 숲 안에서는 멀리서도 찾아오고, 숲에서 먼 곳에서는 찾아 나서지 않는다
+  const range = await ev(() => {
+    const g = G.debug.game, m = G.world.map, F = G.T.FOREST;
+    const ok = (tx, ty) => !G.world.isWater(tx, ty) && !G.world.nodeAt(tx, ty) && !G.world.blocked(tx * 16 + 8, ty * 16 + 7, 5);
+    const count = (tx, ty, r) => { let n = 0; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (G.world.tile(tx + i, ty + j) === F) n++; return n; };
+    let deep = null, far = null;
+    for (let ty = 4; ty < m.h - 4 && !(deep && far); ty++) for (let tx = 4; tx < m.w - 4; tx++) {
+      if (!ok(tx, ty)) continue;
+      if (!deep && G.world.tile(tx, ty) === F && count(tx, ty, 3) >= 40) deep = [tx, ty];
+      if (!far && G.world.tile(tx, ty) !== F && count(tx, ty, 11) === 0 && !G.world.furnOfKind('fire').some((f) => Math.hypot(f.cx - tx * 16, f.cy - ty * 16) < 200)) far = [tx, ty];
+    }
+    const watch = (spot, sec) => {
+      g.tp(spot[0], spot[1]); g.clearAnimals();
+      G.state.player.energy = 90; T.toasts.length = 0;
+      g.noSpawn(false); G.debug.night(); g.wolfCd(0);
+      let t = 0, hit = null, seen = false, min = 1e9;
+      while (t < sec && hit == null) {
+        g.step(0.25); t += 0.25; G.debug.night();
+        const w = G.game.animals.find((a) => a.kind === 'wolf');
+        if (w) { seen = true; min = Math.min(min, Math.hypot(w.x - G.state.player.x, w.y - G.state.player.y)); }
+        if (T.toasts.some((x) => x.includes('늑대'))) hit = t;
+      }
+      g.noSpawn(true); g.clearAnimals();
+      return { spot, seen, hit, min: Math.round(min) };
+    };
+    const r = { deep: deep && watch(deep, 90), far: far && watch(far, 60) };
+    G.state.player.energy = 90; g.wolfCd(0);
+    g.tp(SPOT.tx, SPOT.ty);
+    return r;
+  });
+  check('숲 안에 있으면 멀리서도 기척을 느끼고 찾아옴(90초 안에 닿음)', !!range.deep && range.deep.seen && range.deep.hit != null, range.deep);
+  if (range.far) check('숲에서 먼 곳(11칸 안에 숲 없음)에 있으면 찾아 나서지 않음(60초)', range.far.hit == null && range.far.min > 120, range.far);
+  else console.log('  (참고) 숲에서 11칸 넘게 떨어진 빈 자리가 없어 "먼 곳에서는 찾아오지 않음" 확인은 건너뜀');
+
+  // 손 랜턴을 들고 있으면 4칸 안으로 못 옴
+  const lamp = await ev(() => {
+    const g = G.debug.game;
+    G.inv.add('handlamp', 1, true);
+    G.debug.night(); T.toasts.length = 0;
+    G.debug.spawn('wolf', 110, 10);
+    let min = 1e9, stalk = false;
+    for (let i = 0; i < 200; i++) {
+      g.step(0.1); G.debug.night();
+      const w = G.game.animals.find((a) => a.kind === 'wolf');
+      if (!w) break;
+      const p = G.game.player;
+      min = Math.min(min, Math.hypot(w.x - p.x, w.y - (p.y - 5)));
+      if (w.state === 'stalk') stalk = true;
+    }
+    // 랜턴을 든 채 다가가면 물러난다
+    const w = G.game.animals.find((a) => a.kind === 'wolf');
+    let back = null;
+    if (w) {
+      const p = G.game.player;
+      const dx = w.x - p.x, dy = w.y - (p.y - 5), d = Math.hypot(dx, dy);
+      G.input.setStick(dx / d, dy / d);
+      let m2 = 1e9;
+      for (let i = 0; i < 30 && w.state !== 'leave'; i++) { g.step(0.1); m2 = Math.min(m2, Math.hypot(w.x - p.x, w.y - (p.y - 5))); }
+      G.input.setStick(0, 0);
+      back = { min: m2, left: w.state === 'leave' };
+    }
+    return { min, stalk, back, scared: T.toasts.some((x) => x.includes('늑대')) };
+  });
+  check('손 랜턴: 4칸(64px) 안으로 못 들어옴(20초)', lamp.stalk && lamp.min >= 63 && lamp.min < 90 && !lamp.scared, lamp);
+  check('랜턴을 들고 다가가면 물러나거나(40px 이상 유지) 아예 달아남 — 놀라게 하지 못함', !!lamp.back && (lamp.back.min >= 40 || lamp.back.left) && !lamp.scared, lamp.back);
+
+  // 화살 3대면 가죽을 남기고 달아난다
+  const hunt = await ev(() => {
+    const g = G.debug.game;
+    G.inv.add('bow', 1, true);
+    const hide0 = G.state.inv.hide | 0, h0 = G.state.stats.hunt | 0;
+    let shots = 0;
+    g.clearAnimals(); g.wolfCd(0); G.debug.night();
+    G.debug.spawn('wolf', 100, 0);
+    const wolf = () => G.game.animals.find((a) => a.kind === 'wolf');
+    const hps = [];
+    // 늑대에게서 80px(랜턴 구역 밖) 떨어져, 사이에 나무·바위가 없는 쪽에 서서 쏜다
+    const DIRS = [[-1, 0, 'right'], [1, 0, 'left'], [0, 1, 'up'], [0, -1, 'down']];
+    const clear = (w, d) => { for (let k = 12; k <= 84; k += 6) if (G.world.blocked(w.x + d[0] * k, w.y - 5 + d[1] * k, 4)) return false; return true; };
+    for (let i = 0; i < 20 && wolf() && wolf().state !== 'leave'; i++) {
+      const w = wolf();
+      const d = DIRS.find((q) => clear(w, q)) || DIRS[0];
+      g.tpx(w.x + d[0] * 80, w.y + d[1] * 80); g.face(d[2], false);
+      T.tap('tool'); shots++; g.step(0.75); G.debug.night();
+      if (wolf()) hps.push(wolf().hp);
+    }
+    const w = wolf();
+    const r = { shots, hps, state: w && w.state, hide: (G.state.inv.hide | 0) - hide0, hunt: (G.state.stats.hunt | 0) - h0, cd: g.wolfCd() };
+    g.step(9);
+    r.gone = !wolf();
+    G.inv.remove('handlamp', 1);
+    return r;
+  });
+  check('화살 3대 → 가죽 2를 남기고 달아나 사라짐(쓰러지지 않음)', hunt.shots >= 3 && hunt.state === 'leave' && hunt.hide === 2 && hunt.hunt === 1 && hunt.gone && hunt.cd >= 120, hunt);
+
+  // 새벽이면 걸어 나가 사라진다 · 숨은 플레이어는 못 찾는다(은신처 검사에서) · 집에 들어가면 떠난다
+  const dawn = await ev(() => {
+    const g = G.debug.game;
+    G.debug.night();
+    G.debug.spawn('wolf', -140, 0);
+    g.step(0.5);
+    g.setTime(6.2);
+    g.step(0.3);
+    const w = G.game.animals.find((a) => a.kind === 'wolf');
+    const st = w && { state: w.state, fast: w.fast };
+    g.step(16);
+    return { st, gone: !G.game.animals.some((a) => a.kind === 'wolf'), dark: G.time.darkness() };
+  });
+  check('새벽(어둠 ≤ 0.8)이면 걸어 나가 사라짐', dawn.st && dawn.st.state === 'leave' && dawn.st.fast === false && dawn.gone && dawn.dark <= 0.8, dawn);
+
+  const indoor = await ev(() => {
+    const g = G.debug.game;
+    G.debug.night();
+    const d = G.world.homeDoor(); g.tp(d.tx, d.ty); g.face('up', false);
+    G.debug.spawn('wolf', 0, 150);
+    g.step(0.2);
+    const had = G.game.animals.some((a) => a.kind === 'wolf');
+    T.tap('act');
+    return { had };
+  });
+  await waitFor(() => G.world.cur === 'home', 5000); await settle();
+  check('집에 들어가면 늑대는 떠남', indoor.had && !(await ev(() => G.game.animals.some((a) => a.kind === 'wolf'))) && (await ev(() => G.debug.game.wolfCd())) >= 29);
+  await ev(() => { G.debug.game.setTime(10); const e = G.world.homeExit(); G.debug.game.tp(e.tx, e.ty - 1); G.debug.game.face('down'); T.tap('act'); });
+  await waitFor(() => G.world.cur === 'island', 5000); await settle();
+});
+
+/* ───────── 14. 은신처·발자국·2칸 의자 ───────── */
+await run('은신처·발자국·2칸 의자', async () => {
+  await fresh();
+  const enter = await ev(() => {
+    const g = G.debug.game;
+    g.noSpawn(true); g.clearAnimals();
+    const o = T.open(8); window.SPOT = o;
+    g.tp(o.tx, o.ty); g.face('right');
+    const hide = G.world.place('hunting_hide', o.tx + 1, o.ty);
+    window.HIDE = hide;
+    g.step(0.2);
+    const hint = T.hint();
+    const before = { x: G.game.player.x, y: G.game.player.y };
+    window.BEFORE = before;
+    T.tap('act'); g.step(0.3);
+    const i = g.info();
+    return { placed: !!hide, hint, hidden: i.hidden, same: G.game.hiddenIn === hide, frame: G.furnLook(hide).frame, hint2: i.hint, mode: G.mode,
+      saved: { x: G.state.player.x, y: G.state.player.y }, before, petD: Math.hypot(i.pet.x - before.x, i.pet.y - before.y) };
+  });
+  check('은신처 힌트 = 숨기', enter.placed && enter.hint === '숨기', enter.hint);
+  check('act → G.game.hiddenIn = 은신처, 가구는 눈 보이는 프레임(1), 힌트 나오기', enter.hidden && enter.same && enter.frame === 1 && enter.hint2 === '나오기' && enter.mode === 'play', enter);
+  check('숨은 동안 저장 좌표는 은신처 앞자리(숨은 상태는 저장 안 함)', enter.saved.x === enter.before.x && enter.saved.y === enter.before.y && !(await ev(() => { G.save(); const r = G.readSave(); return JSON.stringify(r).includes('hidden') || r.player.x !== BEFORE.x; })), enter.saved);
+
+  // 숨어 있으면 가까이 있어도 달아나지 않는다
+  const calm = await ev(() => {
+    const g = G.debug.game;
+    const hx = HIDE.tx * 16 + 8, hy = HIDE.ty * 16 + 8;
+    G.debug.spawn('rabbit', 34, 6);
+    G.debug.spawn('deer', 44, -14);
+    let fled = false, far = 0;
+    for (let i = 0; i < 40; i++) {
+      g.step(0.1);
+      for (const a of G.game.animals) { if (a.state === 'flee') fled = true; far = Math.max(far, Math.hypot(a.x - hx, a.y - hy)); }
+    }
+    const pet = g.info().pet;
+    return { fled, far, n: G.game.animals.length, pet: pet.state, petD: Math.hypot(pet.x - BEFORE.x, pet.y - BEFORE.y), alert: pet.alert };
+  });
+  check('숨으면 30~40px 곁의 토끼·사슴도 도망가지 않음(4초)', !calm.fled && calm.n === 2 && calm.far < 110, calm);
+  check('반려동물은 은신처 옆에 조용히 앉음', calm.pet === 'sit' && calm.petD < 40 && calm.alert === null, calm);
+
+  // 멀리 있던 사슴이 은신처 둘레(5칸 안)로 다가온다
+  const lure = await ev(() => {
+    const g = G.debug.game;
+    g.clearAnimals();
+    const hx = HIDE.tx * 16 + 8, hy = HIDE.ty * 16 + 8;
+    const tries = [];
+    // 은신처에서 9칸쯤 떨어진, 사슴이 살 수 있는(풀밭·숲) 빈 자리 3곳
+    const spots = [];
+    for (let k = 0; k < 12 && spots.length < 3; k++) {
+      const a = k * Math.PI / 6, dx = Math.round(Math.cos(a) * 150), dy = Math.round(Math.sin(a) * 150);
+      const x = G.game.player.x + dx, y = G.game.player.y + dy;
+      const t = G.world.tile(Math.floor(x / 16), Math.floor((y - 4) / 16));
+      if ((t === G.T.GRASS || t === G.T.FOREST) && !G.world.blocked(x, y - 4, 6)) spots.push([dx, dy]);
+    }
+    for (const [dx, dy] of spots) {
+      g.clearAnimals();
+      G.debug.spawn('deer', dx, dy);
+      const d0 = Math.hypot(G.game.animals[0].x - hx, G.game.animals[0].y - hy);
+      let min = d0, t = 0, fled = false;
+      while (t < 90 && min > 80) { g.step(0.25); t += 0.25; const a = G.game.animals[0]; min = Math.min(min, Math.hypot(a.x - hx, a.y - hy)); if (a.state === 'flee') fled = true; }
+      tries.push({ d0: Math.round(d0), min: Math.round(min), t, fled });
+      if (min <= 80) break;
+    }
+    g.setTime(10);
+    return tries;
+  });
+  check('숨어 기다리면 9칸 밖 사슴이 5칸(80px) 안으로 다가옴', lure.some((x) => x.min <= 80 && !x.fled), lure);
+
+  // 숨은 채 활: 방향과 상관없이 가장 가까운 동물을 겨눈다
+  const shot = await ev(() => {
+    const g = G.debug.game;
+    g.clearAnimals();
+    G.inv.add('bow', 1, true);
+    g.face('left', false); // 왼쪽을 보고 있어도
+    G.debug.spawn('rabbit', 72, 12); // 오른쪽 비스듬한 곳의 토끼를 겨눈다(트인 자리 안)
+    G.game.animals[0].t = 99;
+    const h0 = G.state.stats.hunt | 0;
+    T.tap('tool');
+    let n = 0; while ((G.state.stats.hunt | 0) === h0 && n++ < 120) g.step(1 / 60);
+    g.step(0.4);
+    return { hunt: (G.state.stats.hunt | 0) - h0, hidden: g.info().hidden, left: G.game.animals.length, meat: G.state.inv.meat_raw | 0 };
+  });
+  check('숨은 채 tool → 등 뒤쪽 토끼도 자동 조준으로 맞음, 계속 숨어 있음', shot.hunt === 1 && shot.hidden && shot.left === 0 && shot.meat >= 1, shot);
+
+  // 늑대도 숨은 플레이어는 못 찾는다
+  const wolf = await ev(() => {
+    const g = G.debug.game;
+    G.debug.night(); T.toasts.length = 0;
+    const e0 = G.state.player.energy;
+    G.debug.spawn('wolf', 60, 0);
+    let stalk = false;
+    for (let i = 0; i < 80; i++) { g.step(0.1); G.debug.night(); const w = G.game.animals.find((a) => a.kind === 'wolf'); if (w && w.state === 'stalk') stalk = true; }
+    const r = { stalk, scared: T.toasts.some((x) => x.includes('늑대')), lost: e0 - G.state.player.energy };
+    g.clearAnimals(); g.setTime(10);
+    return r;
+  });
+  check('숨어 있으면 늑대가 따라오지도 놀라게 하지도 못함', !wolf.stalk && !wolf.scared && wolf.lost < 0.01, wolf);
+
+  // 이동 입력으로 나오면 원위치, 동물은 다시 알아챈다
+  const leave = await ev(() => {
+    const g = G.debug.game;
+    G.input.setStick(-1, 0); g.step(1 / 60); G.input.setStick(0, 0);
+    const p = G.game.player;
+    const r = { hidden: g.info().hidden, hiddenIn: G.game.hiddenIn, frame: G.furnLook(HIDE).frame, dx: p.x - BEFORE.x, dy: p.y - BEFORE.y, blocked: G.world.blocked(p.x, p.y - 5, 5) };
+    g.tpx(BEFORE.x, BEFORE.y); g.face('right');
+    G.debug.spawn('rabbit', 0, -26); // 트인 자리 안, 감지 거리(44px × 0.8) 안쪽
+    g.step(0.5);
+    r.flee = G.game.animals[0].state;
+    g.clearAnimals();
+    // cancel 로도 나온다
+    g.step(0.3); T.tap('act'); g.step(0.4);
+    r.again = g.info().hidden;
+    T.tap('cancel'); g.step(0.1);
+    r.cancel = g.info().hidden;
+    r.back = Math.hypot(G.game.player.x - BEFORE.x, G.game.player.y - BEFORE.y);
+    // 숨어 있던 은신처를 거둬 가도 안전하게 밖으로
+    T.tap('act'); g.step(0.4);
+    const was = g.info().hidden;
+    G.world.unplace(HIDE); g.step(0.1);
+    r.unplaced = was && !g.info().hidden && !G.world.blocked(G.game.player.x, G.game.player.y - 5, 5);
+    return r;
+  });
+  check('이동 입력으로 나옴 → 들어가기 전 자리(원위치), hiddenIn null, 프레임 0', leave.hidden === false && leave.hiddenIn === null && leave.frame === 0 && Math.abs(leave.dx) < 1.5 && Math.abs(leave.dy) < 1.5 && !leave.blocked, leave);
+  check('나오면 동물이 다시 달아남 · cancel 로도 나옴 · 은신처를 거둬도 안전', leave.flee === 'flee' && leave.again === true && leave.cancel === false && leave.back < 1.5 && leave.unplaced, leave);
+
+  // 발자국
+  const tr = await ev(() => {
+    const g = G.debug.game;
+    g.clearAnimals(); g.clearTracks();
+    const out = {};
+    const runFor = (kind, sec) => {
+      g.clearAnimals(); g.clearTracks();
+      G.debug.spawn(kind, 40, 0);
+      const a = G.game.animals[0];
+      const x0 = a.x, y0 = a.y;
+      let path = 0, px = a.x, py = a.y;
+      for (let i = 0; i < sec * 20; i++) { a.state = 'flee'; a.t = 1; g.step(0.05); path += Math.hypot(a.x - px, a.y - py); px = a.x; py = a.y; }
+      const t = G.game.tracks;
+      return { n: t.length, path: Math.round(path), frames: [...new Set(t.map((k) => k.f))], water: t.some((k) => G.world.isWater(Math.floor(k.x / 16), Math.floor(k.y / 16))) };
+    };
+    out.deer = runFor('deer', 2);
+    out.boar = runFor('boar', 2);
+    out.rabbit = runFor('rabbit', 2);
+    out.pheasant = runFor('pheasant', 2);
+    out.duck = runFor('duck', 2);
+    G.debug.night();
+    g.clearAnimals(); g.clearTracks();
+    G.debug.spawn('wolf', 110, 0); // 기척을 느끼는 거리 안: 노려보다가 걸어온다
+    for (let i = 0; i < 60; i++) { g.step(0.1); G.debug.night(); }
+    out.wolf = { n: G.game.tracks.length, frames: [...new Set(G.game.tracks.map((k) => k.f))] };
+    g.setTime(10);
+    // 상한 80개
+    g.clearAnimals(); g.clearTracks();
+    for (let k = 0; k < 6; k++) G.debug.spawn('deer', 40 + k * 8, k * 10 - 20);
+    let max = 0;
+    for (let i = 0; i < 200; i++) { for (const a of G.game.animals) { a.state = 'flee'; a.t = 1; } g.step(0.05); max = Math.max(max, G.game.tracks.length); }
+    out.max = max;
+    // 25초에 걸쳐 흐려져 사라진다
+    g.clearAnimals();
+    const ages = G.game.tracks.map((t) => t.t);
+    out.oldest = Math.max(...ages);
+    g.step(23.5); // 가장 오래된 것부터 25초가 차서 사라지기 시작
+    out.mid = G.game.tracks.length;
+    g.step(3);
+    out.end = G.game.tracks.length;
+    return out;
+  });
+  const per = (o) => o.path / Math.max(1, o.n);
+  check('사슴·멧돼지는 발굽(프레임 1) 발자국, 약 14px마다', tr.deer.n >= 5 && tr.deer.frames.join() === '1' && per(tr.deer) > 11 && per(tr.deer) < 20 && tr.boar.n >= 4 && tr.boar.frames.join() === '1', { deer: tr.deer, boar: tr.boar });
+  check('토끼·늑대는 발바닥(프레임 0), 꿩·오리는 안 남김, 물에는 없음', tr.rabbit.n >= 4 && tr.rabbit.frames.join() === '0' && tr.wolf.n >= 3 && tr.wolf.frames.join() === '0' && tr.pheasant.n === 0 && tr.duck.n === 0 && !tr.deer.water && !tr.rabbit.water, { rabbit: tr.rabbit, wolf: tr.wolf, pheasant: tr.pheasant.n, duck: tr.duck.n });
+  check('발자국은 최대 80개(오래된 것부터 제거)', tr.max === 80, tr.max);
+  check('25초 뒤에는 모두 사라짐', tr.oldest < 25 && tr.mid > 0 && tr.mid < 80 && tr.end === 0, { oldest: tr.oldest, mid: tr.mid, end: tr.end });
+
+  // 2칸 의자: 다가간 쪽 칸에 앉는다
+  for (const id of ['log_bench', 'swing']) {
+    const seat = await ev((id) => {
+      const g = G.debug.game, o = SPOT;
+      g.tp(o.tx, o.ty); g.step(0.2);
+      const b = G.world.place(id, o.tx + 3, o.ty);
+      if (!b) return null;
+      const out = { w: G.FURN[id].w };
+      // 벤치는 각 칸 가운데, 그네는 발판이 가운데에 매달려 있어 가운데 쪽으로 4px씩 모아 앉고 3px 더 높다
+      const sw = id === 'swing';
+      const wantL = b.tx * 16 + (sw ? 12 : 8), wantR = b.tx * 16 + (sw ? 20 : 24), wantY = (b.ty + 1) * 16 - (sw ? 10 : 7);
+      // 왼쪽 칸 아래에서
+      g.tp(b.tx, b.ty + 1); g.face('up');
+      out.hintL = T.hint();
+      T.tap('act'); g.step(0.2);
+      out.left = { sit: g.info().player.sit, x: G.game.player.x, want: wantL, y: G.game.player.y, wantY };
+      const e0 = G.state.player.energy = 50; g.step(2);
+      out.rest = G.state.player.energy - e0;
+      G.input.setStick(0, 1); g.step(0.3); G.input.setStick(0, 0);
+      // 오른쪽 칸 아래에서
+      g.tp(b.tx + 1, b.ty + 1); g.face('up');
+      T.tap('act'); g.step(0.2);
+      out.right = { sit: g.info().player.sit, x: G.game.player.x, want: wantR };
+      G.input.setStick(0, 1); g.step(0.3); G.input.setStick(0, 0);
+      // 옆(오른쪽 끝)에서 다가가면 가까운 오른쪽 칸
+      g.tp(b.tx + 2, b.ty); g.face('left');
+      out.hintS = T.hint();
+      T.tap('act'); g.step(0.2);
+      out.side = { sit: g.info().player.sit, x: G.game.player.x, want: wantR };
+      G.input.setStick(1, 0); g.step(0.3); G.input.setStick(0, 0);
+      out.up = { sit: g.info().player.sit, blocked: G.world.blocked(G.game.player.x, G.game.player.y - 5, 5) };
+      G.world.unplace(b);
+      return out;
+    }, id);
+    const nm = id === 'swing' ? '그네' : '통나무 벤치';
+    check(nm + '(2칸): 왼쪽에서 다가가면 왼쪽 칸, 오른쪽에서는 오른쪽 칸에 앉음', !!seat && seat.w === 2 && seat.hintL === '앉기' && seat.left.sit && seat.left.x === seat.left.want && seat.left.y === seat.left.wantY && seat.right.sit && seat.right.x === seat.right.want, seat);
+    check(nm + ': 옆에서 다가가면 가까운 칸, 앉으면 기력 회복, 일어나면 안 낌', !!seat && seat.hintS === '앉기' && seat.side.sit && seat.side.x === seat.side.want && Math.abs(seat.rest - 3) < 0.3 && seat.up.sit === false && !seat.up.blocked, seat);
+  }
+
+  // G.debug.spawn 은 새 동물 모두 가능
+  const dbg = await ev(() => {
+    const g = G.debug.game; g.clearAnimals();
+    const r = ['wolf', 'deer', 'duck'].map((k) => { const a = G.debug.spawn(k, 50, 10); return a && a.kind === k && Math.abs(a.x - (G.game.player.x + 50)) < 0.01; });
+    const n = G.game.animals.length;
+    const bad = G.debug.spawn('dragon', 0, 0);
+    g.clearAnimals(); g.noSpawn(false);
+    return { r, n, bad };
+  });
+  check("G.debug.spawn('wolf'|'deer'|'duck', dx, dy)", dbg.r.every(Boolean) && dbg.n === 3 && dbg.bad === null, dbg);
 });
 
 /* ───────── 10. 연속 플레이 시뮬레이션 ───────── */

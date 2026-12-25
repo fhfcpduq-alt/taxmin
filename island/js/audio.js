@@ -42,11 +42,14 @@
   const COMP_TRIM = 0.734; // 컴프레서의 자동 메이크업 게인을 되돌려 작은 소리는 그대로(이득 1) 지나가게
 
   /* 효과음별 음량 보정(1 = 그대로) */
-  const LEVEL = { step: 0.3, treefall: 0.9, rockbreak: 0.95, chop: 0.95, hit: 0.95 };
+  const LEVEL = { step: 0.3, treefall: 0.9, rockbreak: 0.95, chop: 0.95, hit: 0.95, fuel: 0.85, howl: 0.15 }; // howl: 멀리서 들리는 소리라 일부러 작게
   /* 같은 소리의 최소 간격(초) */
-  const MIN_GAP = { step: 0.11, bark: 0.12, meow: 0.2, purr: 0.4, quest: 0.3, catch: 0.3 };
+  const MIN_GAP = { step: 0.11, bark: 0.12, meow: 0.2, purr: 0.4, quest: 0.3, catch: 0.3, howl: 8, quack: 0.3 };
   const NAMES = ['step', 'chop', 'treefall', 'mine', 'rockbreak', 'pick', 'splash', 'cast', 'bite', 'reel', 'catch', 'bow', 'hit', 'puff',
-    'craft', 'cook', 'eat', 'place', 'pickup', 'build', 'ui', 'open', 'close', 'error', 'quest', 'sleep', 'wake', 'bark', 'meow', 'purr', 'heart', 'door'];
+    'craft', 'cook', 'eat', 'place', 'pickup', 'build', 'ui', 'open', 'close', 'error', 'quest', 'sleep', 'wake', 'bark', 'meow', 'purr', 'heart', 'door',
+    'fuel', 'howl', 'quack', 'trap']; // 2차 확장(SPEC 10.6)
+  /* 계약에 없는 이름으로 불리는 소리 → 가장 가까운 기존 소리 (game.js가 늑대에 놀랄 때 'hurt'를 부른다) */
+  const ALIAS = { hurt: 'hit' };
 
   /* ───────── 미리 계산해 두는 소리 재료 (샘플레이트별 1회) ───────── */
   const DATA = {};
@@ -563,13 +566,67 @@
         tone(o, t + 0.26, { type: 'square', f: 1400, dur: 0.016, vol: 0.05 });
         noise(o, t + 0.26, { dur: 0.012, vol: 0.2, a: 0.001, type: 'highpass', f: 2500 });
       },
+      fuel(t, o, p) { // 장작 넣기: 툭 … 화르륵
+        // 장작이 불 위에 떨어짐
+        tone(o, t, { type: 'triangle', f: 170 * p, f2: 85, dur: 0.1, vol: 0.5 });
+        noise(o, t, { buf: 'pink', dur: 0.07, vol: 0.7, a: 0.002, type: 'lowpass', f: 900, f2: 350 });
+        tone(o, t + 0.045, { type: 'triangle', f: 250 * p, f2: 160, dur: 0.05, vol: 0.16 });
+        // 불길이 살아남: 낮은 데서 밝게 번지는 잡음 + 따뜻한 몸통. 불길처럼 빠르게 일렁이게(화르륵) 크기를 흔든다
+        const fl = gainNode(0.72), lfo = ctx.createOscillator(), lg = gainNode(0.28);
+        lfo.frequency.setValueAtTime(19, t); lfo.frequency.linearRampToValueAtTime(11, t + 0.6);
+        lfo.connect(lg); lg.connect(fl.gain); fl.connect(o);
+        lfo.start(t); lfo.stop(t + 0.75);
+        noise(fl, t + 0.07, { buf: 'pink', dur: 0.56, vol: 0.8, a: 0.13, sus: true, rel: 0.34, type: 'bandpass', f: 380, f2: 1300, glide: 0.3, q: 0.7 });
+        noise(fl, t + 0.07, { buf: 'pink', dur: 0.5, vol: 0.55, a: 0.11, sus: true, rel: 0.32, type: 'lowpass', f: 420 });
+        tone(o, t + 0.07, { type: 'sine', f: 110, f2: 190, glide: 0.25, dur: 0.4, vol: 0.12, a: 0.1 });
+        // 불티 타닥
+        for (let i = 0; i < 4; i++) {
+          noise(o, t + 0.2 + i * 0.085 + rnd() * 0.04, { dur: 0.014, vol: 0.3 - i * 0.04, a: 0.001, type: 'highpass', f: 2200 + rnd() * 1500 });
+        }
+      },
+      howl(t, o, p) { // 멀리서 들리는 늑대 울음: 낮게 시작해 천천히 올랐다가 길게 내려온다
+        // 먼 소리: 전체를 저역 통과 + 점점 어두워지는 메아리 네 겹(되먹임 없이 → 꼬리가 남지 않는다)
+        const far = gainNode(1), lp = biquad('lowpass', 950, 0.5), pan = panner((rnd() * 2 - 1) * 0.4);
+        chain(far, lp, pan, o);
+        for (const [d, g, f] of [[0.083, 0.32, 900], [0.151, 0.24, 750], [0.263, 0.17, 620], [0.397, 0.11, 500]]) {
+          const dl = ctx.createDelay(1);
+          dl.delayTime.value = d;
+          chain(lp, dl, biquad('lowpass', f, 0.5), gainNode(g), pan);
+        }
+        const pts = [[0, 325 * p], [0.18, 365 * p], [0.5, 505 * p], [0.72, 540 * p], [1.15, 512 * p], [1.65, 440 * p], [2.05, 368 * p]];
+        const vib = { rate: 5.3, depth: 5, delay: 0.5 };
+        tone(far, t, { type: 'triangle', pts, dur: 2.05, vol: 0.4, sus: true, a: 0.25, rel: 0.95, vib });
+        tone(far, t, { type: 'sawtooth', pts, dur: 2.05, vol: 0.13, sus: true, a: 0.3, rel: 1.0, vib });
+        noise(far, t + 0.04, { buf: 'pink', dur: 1.85, vol: 0.08, a: 0.4, sus: true, rel: 0.9, type: 'bandpass', f: 520, q: 0.8 }); // 숨소리
+      },
+      quack(t, o, p) { // 오리: 꽤액 또는 꽥꽥
+        const one = (tt, f, len, v) => {
+          tone(o, tt, { type: 'sawtooth', pts: [[0, f * 0.86], [0.022, f * 1.14], [len * 0.55, f], [len, f * 0.7]], dur: len, vol: v, sus: true, a: 0.006, rel: len * 0.45,
+            vib: { rate: 68, depth: f * 0.07 }, // 거친 떨림
+            filt: [{ type: 'bandpass', pts: [[0, 1250], [len, 1000]], q: 3.2 }, { type: 'bandpass', f: 2450, f2: 2000, glide: len, q: 4.5, gain: 0.55 }, { type: 'lowpass', f: 450, gain: 0.12 }] });
+          noise(o, tt, { dur: len * 0.5, vol: 0.25 * v, a: 0.004, type: 'bandpass', f: 1500, q: 1 });
+        };
+        const f = 350 * p;
+        if (rnd() < 0.5) one(t, f, 0.25, 0.62);
+        else { one(t, f * 1.04, 0.12, 0.62); one(t + 0.165, f * 0.95, 0.14, 0.54); }
+      },
+      trap(t, o, p) { // 덫: 나무 문이 탁 + 밧줄이 팅
+        noise(o, t, { dur: 0.04, vol: 0.9, a: 0.001, type: 'bandpass', f: 1600, q: 1.4 });
+        noise(o, t, { buf: 'pink', dur: 0.045, vol: 0.2, a: 0.001, type: 'lowpass', f: 500 });
+        tone(o, t, { type: 'triangle', f: 540 * p, f2: 300, dur: 0.05, vol: 0.34 });
+        tone(o, t, { type: 'sine', f: 1010 * p, f2: 840, dur: 0.04, vol: 0.3 });
+        tone(o, t + 0.035, { type: 'triangle', f: 205 * p, f2: 150 * p, dur: 0.38, vol: 0.26, vib: { rate: 34, depth: 16 } });
+        tone(o, t + 0.035, { type: 'sine', f: 410 * p, f2: 300 * p, dur: 0.18, vol: 0.06 });
+      },
     };
-    const VARY = { step: 0.12, chop: 0.05, mine: 0.04, pick: 0.06, hit: 0.06, bark: 0.07, meow: 0.07, ui: 0.02, splash: 0.05, bow: 0.04, reel: 0.03, pickup: 0.02 };
+    const VARY = { step: 0.12, chop: 0.05, mine: 0.04, pick: 0.06, hit: 0.06, bark: 0.07, meow: 0.07, ui: 0.02, splash: 0.05, bow: 0.04, reel: 0.03, pickup: 0.02,
+      fuel: 0.04, howl: 0.05, quack: 0.06, trap: 0.04 };
 
     const lastAt = {};
     const recent = [];
     /* 효과음 재생. when = 컨텍스트 시각. 반환: 실제로 재생했는가 */
     E.sfx = function (name, opts, when) {
+      if (typeof name === 'string' && Object.prototype.hasOwnProperty.call(ALIAS, name)) name = ALIAS[name]; // 별칭
       if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(SFX, name)) return false; // 모르는 이름은 무시
       const t = when != null ? when : ctx.currentTime + 0.005;
       const gap = MIN_GAP[name] || 0.04;
@@ -1070,6 +1127,7 @@
     /* 검수·디버그용 */
     _debugRender: debugRender,
     _names: NAMES.slice(),
+    _alias: Object.assign({}, ALIAS),
     _state: () => ({ supported: !dead, created: !!E, state: ctx ? ctx.state : 'none', time: ctx ? ctx.currentTime : 0, notes: E ? E.notes : 0, voices: E ? E.voices : 0, vol: { sfx: want.sfx, music: want.music } }),
     _tap: () => (E ? E.tap() : null),
     _pluck: (midi, sr) => pluckData(sr || 44100, midi),
