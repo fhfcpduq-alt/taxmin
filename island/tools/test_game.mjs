@@ -89,16 +89,20 @@ async function install() {
       /** 주변이 트인 풀밭 칸(가로 n칸이 연속으로 비어 있는 곳) */
       open(n) {
         const m = G.world.map, p = G.state.player, door = G.world.homeDoor();
-        let best = null, bd = 1e9;
-        for (let ty = 2; ty < m.h - 2; ty++) for (let tx = 2; tx < m.w - n - 1; tx++) {
-          let ok = true;
-          if (Math.abs(ty - door.ty) <= 2 && door.tx >= tx - 2 && door.tx <= tx + n + 1) continue; // 문 앞은 가구를 못 놓는다
-          for (let i = -1; i <= n && ok; i++) for (let j = -1; j <= 1 && ok; j++) if (!T.standable(tx + i, ty + j)) ok = false;
-          if (!ok) continue;
-          const d = Math.hypot(tx * 16 - p.x, ty * 16 - p.y);
-          if (d > 60 && d < bd) { bd = d; best = { tx, ty }; }
+        for (let w = n; w >= 3; w--) {
+          let best = null, bd = 1e9, near = null, nd = 1e9;
+          for (let ty = 2; ty < m.h - 2; ty++) for (let tx = 2; tx < m.w - w - 1; tx++) {
+            let ok = true;
+            if (Math.abs(ty - door.ty) <= 2 && door.tx >= tx - 2 && door.tx <= tx + w + 1) continue; // 문 앞은 가구를 못 놓는다
+            for (let i = -1; i <= w && ok; i++) for (let j = -1; j <= 1 && ok; j++) if (!T.standable(tx + i, ty + j)) ok = false;
+            if (!ok) continue;
+            const d = Math.hypot(tx * 16 - p.x, ty * 16 - p.y);
+            if (d > 60 && d < bd) { bd = d; best = { tx, ty, w }; }
+            if (d < nd) { nd = d; near = { tx, ty, w }; }
+          }
+          if (best || near) return best || near; // 되도록 지금 자리에서 조금 떨어진 곳, 없으면 가장 가까운 곳
         }
-        return best;
+        return null;
       },
       press(a) { G.input.press(a); },
       release(a) { G.input.release(a); },
@@ -113,6 +117,8 @@ async function install() {
     G.bus.on('toast', (e) => T.toasts.push(e.text));
     G.bus.on('hint', (e) => T.hints.push(e ? e.text : null));
     G.bus.on('ui:confirm', (e) => T.confirms.push(e));
+    T.sfx = [];
+    G.bus.on('sfx', (e) => { T.sfx.push(e); if (T.sfx.length > 300) T.sfx.shift(); });
   });
 }
 await install();
@@ -473,6 +479,222 @@ await run('반려동물', async () => {
   check('고양이로도 시작됨', (await ev(() => G.state.pet.kind)) === 'cat' && (await ev(() => !!G.game.pet)));
 });
 
+/* ───────── 5b. 사냥감 물어 오기·기척 알림·pet:nudge ───────── */
+await run('물어 오기·기척 알림', async () => {
+  await fresh();
+  await ev(() => { const g = G.debug.game; const o = T.open(6); g.tp(o.tx, o.ty); g.face('right'); g.noSpawn(true); g.clearAnimals(); G.inv.add('bow', 1, true); g.step(0.5); });
+
+  // pet:nudge — 월드가 반려동물을 밀어내면 런타임 좌표도 따라간다
+  const nudge = await ev(() => {
+    const g = G.debug.game, p = G.state.player;
+    const to = { x: p.x - 22, y: p.y + 6 };
+    G.state.pet.x = to.x; G.state.pet.y = to.y; // 월드가 상태를 먼저 고치고 이벤트를 보낸다
+    G.bus.emit('pet:nudge', to);
+    const now = g.info().pet;
+    g.step(1 / 60);
+    return { to, x: now.x, y: now.y, sx: G.state.pet.x, sy: G.state.pet.y };
+  });
+  check('pet:nudge → 런타임 반려동물 좌표 이동(되돌아가지 않음)', nudge.x === nudge.to.x && nudge.y === nudge.to.y && nudge.sx === nudge.to.x && nudge.sy === nudge.to.y, nudge);
+
+  // 친밀도 0단계: 기존대로 즉시 지급
+  const lv0 = await ev(() => {
+    const g = G.debug.game, p = G.state.player;
+    g.face('right'); g.spawnAnimal('rabbit', p.x + 70, p.y);
+    const m0 = G.state.inv.meat_raw | 0;
+    T.tap('tool');
+    let n = 0; while ((G.state.stats.hunt | 0) < 1 && n++ < 90) g.step(1 / 60);
+    return { got: (G.state.inv.meat_raw | 0) - m0, ret: g.info().pet.ret, hunt: G.state.stats.hunt };
+  });
+  check('친밀도 0단계: 잡는 즉시 지급(물어 오기 없음)', lv0.hunt === 1 && lv0.got === 1 && lv0.ret === null, lv0);
+
+  // 친밀도 1단계: 달려가 물고 돌아와 건넨다
+  const fetch1 = await ev(() => {
+    const g = G.debug.game, p = G.state.player;
+    G.state.pet.affection = 25; g.step(0.8);
+    g.face('right'); g.spawnAnimal('pheasant', p.x + 72, p.y); // 깃털 2~3 + 생고기 1
+    const inv0 = { m: G.state.inv.meat_raw | 0, f: G.state.inv.feather | 0 };
+    T.tap('tool');
+    let n = 0; while ((G.state.stats.hunt | 0) < 2 && n++ < 90) g.step(1 / 60);
+    const at = g.info().pet;
+    const mid = { m: (G.state.inv.meat_raw | 0) - inv0.m, f: (G.state.inv.feather | 0) - inv0.f };
+    let far = 0, t = 0, carried = false;
+    while (g.info().pet.ret && t < 8) {
+      g.step(1 / 60); t += 1 / 60;
+      const i = g.info();
+      far = Math.max(far, Math.hypot(i.pet.x - i.player.x, i.pet.y - i.player.y));
+      if (i.pet.ret && i.pet.ret.phase === 2) carried = true;
+    }
+    const end = g.info();
+    return { hunt: G.state.stats.hunt, state: at.state, items: at.ret && at.ret.items, mid, t, far, carried,
+      got: { m: (G.state.inv.meat_raw | 0) - inv0.m, f: (G.state.inv.feather | 0) - inv0.f },
+      petfetch: G.state.stats.petfetch | 0, happy: end.pet.happy, pstate: end.pet.state,
+      hearts: T.sfx.filter((e) => e.name === 'bark').length };
+  });
+  check('잡는 순간에는 지급하지 않고 반려동물이 물어 오기 시작', fetch1.hunt === 2 && fetch1.state === 'retrieve' && fetch1.mid.m === 0 && fetch1.mid.f === 0 && Array.isArray(fetch1.items) && fetch1.items.length >= 2, fetch1);
+  check('잡은 자리까지 달려갔다가(40px↑) 물고 돌아옴, 6초 이내', fetch1.far > 40 && fetch1.carried && fetch1.t < 6, { far: +fetch1.far.toFixed(1), t: +fetch1.t.toFixed(2) });
+  check('도착하면 자동 지급 + happy + stats.petfetch', fetch1.got.m === 1 && fetch1.got.f >= 2 && fetch1.petfetch === 1 && fetch1.happy === true && fetch1.pstate === 'follow', fetch1);
+
+  // 못 돌아오면 6초 뒤 그냥 지급 (아이템 유실 없음)
+  const late = await ev(() => {
+    const g = G.debug.game, p = G.state.player;
+    g.step(1.5); g.face('right'); g.spawnAnimal('rabbit', p.x + 70, p.y);
+    const m0 = G.state.inv.meat_raw | 0;
+    T.tap('tool');
+    let n = 0; while ((G.state.stats.hunt | 0) < 3 && n++ < 90) g.step(1 / 60);
+    const started = !!g.info().pet.ret;
+    let t = 0;
+    while (g.info().pet.ret && t < 9) { const pet = G.game.pet; pet.x = p.x - 60; pet.y = p.y; g.step(1 / 60); t += 1 / 60; } // 계속 붙잡아 둔다
+    return { started, t, got: (G.state.inv.meat_raw | 0) - m0, petfetch: G.state.stats.petfetch | 0, state: g.info().pet.state };
+  });
+  check('6초 안에 못 돌아오면 즉시 지급(유실 없음, petfetch는 안 오름)', late.started && late.t > 5.5 && late.t < 6.6 && late.got === 1 && late.petfetch === 1 && late.state !== 'retrieve', late);
+
+  // 물어 오는 중에 저장하면 저장본에 아이템이 들어 있다
+  const saved = await ev(() => {
+    const g = G.debug.game, p = G.state.player;
+    g.tp(Math.floor(p.x / 16), Math.floor((p.y - 5) / 16)); g.step(1.5); g.face('right'); g.spawnAnimal('rabbit', p.x + 70, p.y);
+    const m0 = G.state.inv.meat_raw | 0;
+    T.tap('tool');
+    let n = 0; while ((G.state.stats.hunt | 0) < 4 && n++ < 90) g.step(1 / 60);
+    const started = !!g.info().pet.ret;
+    G.save();
+    const r = G.readSave();
+    return { started, saved: (r.inv.meat_raw | 0) - m0, now: (G.state.inv.meat_raw | 0) - m0, ret: g.info().pet.ret };
+  });
+  check('물어 오는 중 저장 → 저장본에도 포함(유실 없음)', saved.started && saved.saved === 1 && saved.now === 1 && saved.ret === null, saved);
+
+  // 잠든 반려동물·선물 운반 중이면 즉시 지급
+  const busy = await ev(() => {
+    const g = G.debug.game, p = G.state.player, out = {};
+    for (const mode of ['sleep', 'gift']) {
+      g.step(1.5); g.face('right');
+      const pet = G.game.pet;
+      g.setTime(mode === 'sleep' ? 22 : 10); // 밤이어야 계속 잔다
+      if (mode === 'sleep') pet.state = 'sleep'; else { pet.state = 'sit'; pet.gift = 'branch'; }
+      g.spawnAnimal('rabbit', p.x + 70, p.y);
+      const m0 = G.state.inv.meat_raw | 0, h0 = G.state.stats.hunt | 0;
+      T.tap('tool');
+      let n = 0; while ((G.state.stats.hunt | 0) === h0 && n++ < 90) g.step(1 / 60);
+      out[mode] = { got: (G.state.inv.meat_raw | 0) - m0, ret: g.info().pet.ret, state: g.info().pet.state };
+      pet.gift = null; pet.state = 'follow'; g.setTime(10);
+    }
+    return out;
+  });
+  check('잠든 반려동물 / 선물 운반 중 → 즉시 지급', busy.sleep.got === 1 && busy.sleep.ret === null && busy.sleep.state === 'sleep' && busy.gift.got === 1 && busy.gift.ret === null, busy);
+
+  // 물어 오는 중 집에 들어가면 바로 받는다
+  const door = await ev(() => {
+    const g = G.debug.game;
+    const d = G.world.homeDoor(); g.tp(d.tx, d.ty + 1); g.step(1.5); g.face('down');
+    const p = G.state.player;
+    g.spawnAnimal('rabbit', p.x, p.y + 60);
+    const m0 = G.state.inv.meat_raw | 0, h0 = G.state.stats.hunt | 0;
+    T.tap('tool');
+    let n = 0; while ((G.state.stats.hunt | 0) === h0 && n++ < 90) g.step(1 / 60);
+    const started = !!g.info().pet.ret;
+    g.tp(d.tx, d.ty); g.face('up', false); T.tap('act');
+    return { started, m0 };
+  });
+  await waitFor(() => G.world.cur === 'home', 5000); await settle();
+  const door2 = await ev((m0) => ({ got: (G.state.inv.meat_raw | 0) - m0, ret: G.debug.game.info().pet.ret, state: G.debug.game.info().pet.state }), door.m0);
+  check('물어 오는 중 집에 들어가도 유실 없음', door.started && door2.got >= 1 && door2.ret === null && door2.state !== 'retrieve', { door, door2 });
+  await ev(() => { const e = G.world.homeExit(); G.debug.game.tp(e.tx, e.ty - 1); G.debug.game.face('down'); T.tap('act'); });
+  await waitFor(() => G.world.cur === 'island', 5000); await settle();
+
+  // ── 기척 알림(강아지)
+  const alert = await ev(() => {
+    const g = G.debug.game, out = {};
+    const o = T.open(6); g.tp(o.tx, o.ty); g.clearAnimals(); g.step(1.5);
+    const p = G.state.player, pet = G.game.pet;
+    const bark = () => T.sfx.filter((e) => e.name === 'bark');
+    pet.alertCd = 0; T.sfx.length = 0;
+    // 범위 밖(9칸 = 144px)에서는 조용
+    g.spawnAnimal('pheasant', pet.x + 200, pet.y - 20);
+    g.step(0.5);
+    out.far = g.info().pet.alert;
+    // 범위 안으로 들어오면 그쪽을 보며 느낌표 + 작게 짖음
+    const a = G.game.animals[0]; a.x = pet.x + 110; a.y = pet.y - 10; a.state = 'idle'; a.t = 99;
+    g.step(0.1);
+    const i1 = g.info().pet;
+    out.near = { alert: i1.alert, dir: i1.dir, barks: bark().length, vol: bark()[0] && bark()[0].vol };
+    g.step(1.3);
+    out.after = g.info().pet.alert; // 1.2초 뒤 사라짐
+    // 쿨다운 25초: 다른 동물이 들어와도 조용
+    g.spawnAnimal('rabbit', pet.x - 200, pet.y); const b = G.game.animals[1]; g.step(0.1); b.x = pet.x - 100; b.state = 'idle'; b.t = 99; g.step(0.2);
+    out.cooldown = { alert: g.info().pet.alert, cd: pet.alertCd };
+    // 쿨다운이 끝나면 다시 알림. 왼쪽이니 왼쪽을 본다
+    pet.alertCd = 0; b.x = pet.x - 200; g.step(0.1); b.x = pet.x - 100; g.step(0.1);
+    out.again = { alert: g.info().pet.alert, dir: g.info().pet.dir };
+    g.step(1.4);
+    // 게(맨손 포획)는 알리지 않음
+    pet.alertCd = 0; g.spawnAnimal('crab', pet.x + 200, pet.y); const c = G.game.animals[2]; g.step(0.1); c.x = pet.x + 90; c.state = 'idle'; c.t = 99; g.step(0.2);
+    out.crab = g.info().pet.alert;
+    // 친밀도 0단계면 알리지 않음
+    G.state.pet.affection = 0; pet.alertCd = 0; a.x = pet.x + 300; g.step(0.1); a.x = pet.x + 100; g.step(0.2);
+    out.lv0 = g.info().pet.alert;
+    G.state.pet.affection = 25;
+    return out;
+  });
+  check('범위(9칸) 밖 동물에는 조용', alert.far === null, alert.far);
+  check('새로 들어오면 그쪽을 보고 느낌표 + bark(작게)', alert.near.alert === 'bang' && alert.near.dir === 'right' && alert.near.barks === 1 && alert.near.vol > 0 && alert.near.vol < 1, alert.near);
+  check('느낌표는 1.2초 뒤 사라짐', alert.after === null, alert.after);
+  check('25초 쿨다운 동안은 다시 알리지 않음', alert.cooldown.alert === null && alert.cooldown.cd > 20 && alert.cooldown.cd <= 25, alert.cooldown);
+  check('쿨다운 뒤에는 다시 알림(왼쪽 동물 → 왼쪽을 봄)', alert.again.alert === 'bang' && alert.again.dir === 'left', alert.again);
+  check('게(맨손 포획)·친밀도 0단계는 알리지 않음', alert.crab === null && alert.lv0 === null, { crab: alert.crab, lv0: alert.lv0 });
+
+  // 앉아 있을 때는 알리지 않음
+  const sitA = await ev(() => {
+    const g = G.debug.game, p = G.state.player, pet = G.game.pet;
+    g.clearAnimals(); g.step(1.5);
+    const bx = Math.floor(p.x / 16), by = Math.floor((p.y - 5) / 16);
+    const seat = G.world.place('log_seat', bx + 1, by);
+    g.face('right'); T.tap('act'); g.step(0.5);
+    const sitting = g.info().player.sit;
+    pet.alertCd = 0;
+    g.spawnAnimal('rabbit', pet.x + 200, pet.y - 30); const a = G.game.animals[0]; g.step(0.1); a.x = pet.x + 110; a.state = 'idle'; a.t = 99; g.step(0.3);
+    const r = { seat: !!seat, sitting, alert: g.info().pet.alert };
+    G.input.setStick(-1, 0); g.step(0.4); G.input.setStick(0, 0);
+    return r;
+  });
+  check('주인이 앉아 있으면 알리지 않음', sitA.seat && sitA.sitting && sitA.alert === null, sitA);
+
+  // ── 고양이: 물어 오기(조금 느긋하게) + 물가에서 갸웃
+  await fresh({ petKind: 'cat', petVariant: 0 });
+  const cat = await ev(() => {
+    const g = G.debug.game, out = {};
+    const o = T.open(6); g.tp(o.tx, o.ty); g.face('right'); g.noSpawn(true); g.clearAnimals(); G.inv.add('bow', 1, true);
+    G.state.pet.affection = 25; g.step(1.5);
+    const p = G.state.player, pet = G.game.pet;
+    // 고양이는 동물 기척에 느낌표를 띄우지 않는다
+    pet.alertCd = 0; g.spawnAnimal('pheasant', pet.x + 200, pet.y); const a = G.game.animals[0]; g.step(0.1); a.x = p.x + 72; a.y = p.y; a.state = 'idle'; a.t = 99; g.step(0.2);
+    out.bang = g.info().pet.alert;
+    const f0 = G.state.inv.feather | 0;
+    g.face('right'); T.tap('tool');
+    let n = 0; while (!(G.state.stats.hunt | 0) && n++ < 90) g.step(1 / 60);
+    out.started = !!g.info().pet.ret; out.mid = (G.state.inv.feather | 0) - f0;
+    let t = 0; while (g.info().pet.ret && t < 8) { g.step(1 / 60); t += 1 / 60; }
+    out.t = t; out.got = (G.state.inv.feather | 0) - f0; out.petfetch = G.state.stats.petfetch | 0;
+    return out;
+  });
+  check('고양이도 물어 옴(6초 이내, 강아지보다 느긋)', cat.started && cat.mid === 0 && cat.got >= 2 && cat.petfetch === 1 && cat.t < 6, cat);
+  check('고양이는 동물 기척 느낌표 없음', cat.bang === null, cat.bang);
+  const water = await ev(() => {
+    const g = G.debug.game, pet = G.game.pet, out = {};
+    g.clearAnimals();
+    // 물에서 먼 곳: 갸웃하지 않음
+    pet.waterCd = 0; g.step(6);
+    out.inland = { alert: g.info().pet.alert, wd: G.world.waterDist(pet.x, pet.y) };
+    // 물가
+    const sh = g.goShore('sea'); pet.waterCd = 99; g.step(1.2);
+    pet.alert = null; pet.waterCd = 0;
+    let t = 0, seen = null, dir = null;
+    while (t < 30 && !seen) { g.step(0.1); t += 0.1; seen = g.info().pet.alert; dir = g.info().pet.dir; }
+    out.shore = { seen, t, dir, sh: sh.dir, cd: pet.waterCd, wd: G.world.waterDist(pet.x, pet.y) };
+    return out;
+  });
+  check('고양이: 물에서 멀면 조용(이 자리 물까지 거리)', water.inland.alert === null || water.inland.wd <= 64, water.inland);
+  check('고양이: 물가 4칸 안에서 물 쪽을 보며 물음표, 40초 쿨다운', water.shore.seen === 'question' && water.shore.cd > 35 && water.shore.cd <= 40, water.shore);
+});
+
 /* ───────── 6. 집 드나들기·잠 ───────── */
 await run('집·잠자기', async () => {
   await fresh();
@@ -484,6 +706,8 @@ await run('집·잠자기', async () => {
   check('집 안으로 이동(state.player.map = home)', inH.map === 'home' && inH.cur === 'home', inH);
   check('출구 매트 바로 위에 섬, 막힌 칸 아님', Math.abs(inH.px - inH.ex) < 10 && inH.py < inH.ey + 2 && inH.py > inH.ey - 20 && !inH.blocked, inH);
   check('반려동물도 함께 들어옴', inH.petd < 30, +inH.petd.toFixed(1));
+  const petIn = await ev(() => { const i = G.debug.game.info(); return { dx: Math.abs(i.pet.x - i.player.x), dy: i.pet.y - i.player.y, blocked: G.world.blocked(i.pet.x, i.pet.y - 4, 4), sx: G.state.pet.x === i.pet.x }; });
+  check('들어온 직후 반려동물은 옆으로 16px 이상 떨어진 빈 곳(겹쳐 그려지지 않음)', petIn.dx >= 16 && !petIn.blocked && petIn.sx, petIn);
 
   // 낮잠 (아침 8시)
   const bed = await ev(() => {
@@ -498,6 +722,7 @@ await run('집·잠자기', async () => {
   const n0 = await ev(() => T.snap());
   await ev(() => { T.tap('act'); });
   await page.waitForTimeout(150);
+  if (await ev(() => !!G.ui)) check('낮 침낭 안내에 "저녁 6시부터 잘 수 있어요"', await ev(() => !!T.confirms[0] && T.confirms[0].text.includes('아직 잘 시간이 아니에요') && T.confirms[0].text.includes('저녁 6시부터 잘 수 있어요')), await ev(() => T.confirms[0] && T.confirms[0].text));
   if (await ev(() => !!G.ui)) check('확인창 요청(ui:confirm)', (await ev(() => T.confirms.length)) === 1, await ev(() => T.confirms.map((c) => c.text)));
   else console.log('  (UI 없음: 확인창 없이 바로 진행)');
   await answerYes();
@@ -526,6 +751,8 @@ await run('집·잠자기', async () => {
   const out = await ev(() => { const i = G.debug.game.info(); const d = G.world.homeDoor(); return { map: G.state.player.map, dx: i.player.x - (d.tx * 16 + 8), dy: i.player.y - d.ty * 16, petd: Math.hypot(i.pet.x - i.player.x, i.pet.y - i.player.y), blocked: G.world.blocked(i.player.x, i.player.y - 5, 5), dir: i.player.dir }; });
   check('섬으로 나옴, 문 앞 타일에 섬', out.map === 'island' && Math.abs(out.dx) < 9 && out.dy >= 0 && out.dy <= 16 && !out.blocked, out);
   check('반려동물도 함께 나옴', out.petd < 30, +out.petd.toFixed(1));
+  const petOut = await ev(() => { const i = G.debug.game.info(); return { dx: Math.abs(i.pet.x - i.player.x), blocked: G.world.blocked(i.pet.x, i.pet.y - 4, 4) }; });
+  check('나온 직후에도 옆으로 16px 이상 떨어진 빈 곳', petOut.dx >= 16 && !petOut.blocked, petOut);
 
   // 문을 향해 계속 걸으면 자동으로 들어감
   await ev(() => { const d = G.world.homeDoor(); G.debug.game.tp(d.tx, d.ty); });
@@ -587,9 +814,10 @@ await run('앉기·불멍', async () => {
     const s0 = g.info().player.sit;
     const sx = G.state.player.x;
     g.step(4);
-    return { s0, e: G.state.player.energy, stat: G.state.stats.sit, savedX: sx, runtimeX: g.info().player.x };
+    return { s0, e: G.state.player.energy, stat: G.state.stats.sit, savedX: sx, runtimeX: g.info().player.x, runtimeY: g.info().player.y, seatY: (G.state.placed.island.find((o) => o.id === 'log_seat').ty + 1) * 16 };
   });
   check('앉음', sit.s0 === true);
+  check('앉은 모습은 의자 바닥선보다 7px 위(의자 앞면이 보임), 의자보다 나중에 그림', sit.seatY - sit.runtimeY === 7, [sit.seatY, sit.runtimeY]);
   check('불 없이 기력 +1.5/초', Math.abs(sit.e - 56) < 0.4, +sit.e.toFixed(2));
   check('stats.sit 초 단위 증가', sit.stat >= 3 && sit.stat <= 5, sit.stat);
   check('앉은 동안 저장 좌표는 일어설 자리(의자 속 아님)', sit.savedX !== sit.runtimeX, [sit.savedX, sit.runtimeX]);
@@ -728,6 +956,7 @@ await run('연속 플레이 30초(실시간) + 가속 시뮬레이션', async ()
   await ev(() => {
     const g = G.debug.game;
     if (G.mode !== 'play') G.setMode('play');
+    G.state.pet.affection = Math.max(G.state.pet.affection, 30); // 물어 오기·기척 알림 경로도 함께 돈다
     let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
     for (let k = 0; k < 360; k++) {
       const a = rnd() * 6.283;

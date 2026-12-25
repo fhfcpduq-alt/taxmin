@@ -1044,10 +1044,16 @@
     }
     return res;
   };
+  /* 바라보는 앞 칸 = 플레이어 충돌 상자([x±PR] × [y−2PR, y]) 바로 앞에 놓이는 칸.
+   * 그 칸에 단단한 가구(충돌 상자: 칸 안쪽 x+1..x+15, y+4..y+16)를 놓아도 플레이어와 겹치지 않는다(canPlace와 같은 기준).
+   * 옆 방향의 세로 줄, 위아래 방향의 가로 줄은 몸이 있는 칸(상자 중심)을 따른다. */
+  const PR = 5; // 플레이어 충돌 반경(게임플레이 R_PLAYER와 같음)
   W.facingTile = function (px, py, dir) {
-    let tx = Math.floor(px / TS), ty = Math.floor((py - 5) / TS);
-    if (dir && typeof dir === 'object') { tx += Math.sign(dir.x || 0); ty += Math.sign(dir.y || 0); }
-    else if (dir === 'up') ty--; else if (dir === 'left') tx--; else if (dir === 'right') tx++; else ty++;
+    let tx = Math.floor(px / TS), ty = Math.floor((py - PR) / TS), sx = 0, sy = 0;
+    if (dir && typeof dir === 'object') { sx = Math.sign(dir.x || 0); sy = Math.sign(dir.y || 0); }
+    else if (dir === 'up') sy = -1; else if (dir === 'left') sx = -1; else if (dir === 'right') sx = 1; else sy = 1;
+    if (sx > 0) tx = Math.ceil((px + PR - 1) / TS); else if (sx < 0) tx = Math.floor((px - PR + 1) / TS) - 1;
+    if (sy > 0) ty = Math.ceil((py - 4) / TS); else if (sy < 0) ty = Math.floor((py - 2 * PR) / TS) - 1;
     return { tx, ty };
   };
   W.spawnPoint = function (habitatKeys, avoidPx, minDist) {
@@ -1195,6 +1201,8 @@
       }
       return true;
     }
+    const spr = G.sprites.get(def.sprite);
+    const tall = !!spr && spr.fh > def.h * TS + 8;
     for (let y = ty; y < ty + def.h; y++) for (let x = tx; x < tx + def.w; x++) {
       if (x < 0 || y < 0 || x >= m.w || y >= m.h) return false;
       const i = y * m.w + x, t = m.tiles[i];
@@ -1202,6 +1210,7 @@
       if (isHome) {
         if (t !== T.FLOOR || y < 2 || y > home.room.h + 1) return false; // 출구 매트 제외
         if (def.solid && x === home.exit.tx && y === home.exit.ty - 1) return false; // 출구 앞은 비워 둔다
+        if (ty === 2 && tall && home.windows.indexOf(x) >= 0) return false; // 키 큰 가구는 창문을 가리므로 창 아래에는 못 놓는다
       } else {
         if (t !== T.SAND && t !== T.GRASS && t !== T.FOREST && t !== T.ROCK) return false;
         if (nodeGrid[i] || stumps[key(x, y)] || inHomeRect(x, y)) return false;
@@ -1209,19 +1218,43 @@
         if (def.solid && x === state.home.tx && y === state.home.ty + 1) return false; // 문 앞은 비워 둔다
       }
     }
+    // 플레이어가 끼이면 안 된다: 실제 충돌과 같은 기준(플레이어 상자 vs 가구 충돌 상자). 반려동물은 막지 않고 설치 뒤에 비켜 준다
     if (def.solid && G.mode !== 'title') {
-      const x0 = tx * TS, x1 = (tx + def.w) * TS, y0 = ty * TS, y1 = (ty + def.h) * TS;
-      const p = state.player, pet = state.pet;
-      if (p.x != null && (p.map || 'island') === cur && p.x + 5 > x0 && p.x - 5 < x1 && p.y > y0 && p.y - 10 < y1) return false;
-      if (pet.x != null && (p.map || 'island') === cur && pet.x + 4 > x0 && pet.x - 4 < x1 && pet.y > y0 && pet.y - 8 < y1) return false;
+      const p = state.player;
+      if (p.x != null && (p.map || 'island') === cur && furnHits(tx, ty, def, p.x, p.y - PR, PR)) return false;
     }
     return true;
   };
+  /* (x,y)에서 가장 가까운 빈 자리. 비슷한 거리라면 플레이어 발밑은 피한다 */
+  function nudgeSpot(x, y, r, pl) {
+    let best = null, bs = 1e9, d0 = 0;
+    for (let d = 2; d <= 64 && (!d0 || d <= d0 + 6); d += 2) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * 6.2832, nx = Math.round(x + Math.cos(a) * d), ny = Math.round(y + Math.sin(a) * d);
+        if (blocked(nx, ny - r, r)) continue;
+        if (!d0) d0 = d;
+        const pd = pl && pl.x != null ? Math.hypot(nx - pl.x, ny - pl.y) : 99;
+        const sc = d + (pd < 14 ? (14 - pd) * 1.5 : 0);
+        if (sc < bs) { bs = sc; best = { x: nx, y: ny }; }
+      }
+    }
+    return best;
+  }
+  /* 정사각형 [cx±r, cy±r]가 (tx,ty)에 놓인 가구의 충돌 상자와 겹치나 — blocked()의 가구 판정과 같은 식 */
+  function furnHits(tx, ty, def, cx, cy, r) {
+    return cx + r > tx * TS + 1 && cx - r < (tx + def.w) * TS - 1 && cy + r > ty * TS + 4 && cy - r < (ty + def.h) * TS;
+  }
   W.place = function (id, tx, ty) {
     if (!W.canPlace(id, tx, ty)) return null;
     const obj = { id, tx, ty }, def = G.FURN[id];
     state.placed[cur].push(obj);
     refreshFurn(cur); refreshSolid();
+    // 반려동물이 깔렸으면 가장 가까운 빈 곳으로 비켜 준다
+    const pet = state.pet, RP = 4;
+    if (def.solid && pet && pet.x != null && (state.player.map || 'island') === cur && furnHits(tx, ty, def, pet.x, pet.y - RP, RP)) {
+      const e = nudgeSpot(pet.x, pet.y, RP, state.player);
+      if (e) { pet.x = e.x; pet.y = e.y; G.bus.emit('pet:nudge', { x: e.x, y: e.y }); }
+    }
     fx.spawn('puff', (tx + def.w / 2) * TS, (ty + def.h) * TS - 5, { n: 1 });
     G.bus.emit('placed', obj);
     G.stat('place');
@@ -1552,11 +1585,20 @@
 
   /* ═════════ 카메라 ═════════ */
   let camFX = 0, camFY = 0, camTX = 0, camTY = 0, camSetT = 0, shakeAmt = 0;
+  /* 한 축의 카메라 목표. a·b = UI가 앞/뒤(위/아래)를 가리는 px(G.view.inset).
+   * 가려지지 않은 영역의 가운데에 대상을 두고, 맵 끝은 가려진 만큼 더 스크롤된다.
+   * 맵이 보이는 영역보다 작으면 그 영역 가운데에 정렬한다. */
+  function axisGoal(target, view, mapPx, a, b) {
+    const vis = Math.max(16, view - a - b);
+    if (mapPx <= vis) return -(a + Math.floor((vis - mapPx) / 2));
+    return U.clamp(target - (a + vis / 2), -a, mapPx - view + b);
+  }
   function camGoal() {
-    const vw = G.view.w, vh = G.view.h, m = W.map || { w: MW, h: MH }, mw = m.w * TS, mh = m.h * TS;
+    const vw = G.view.w, vh = G.view.h, m = W.map || { w: MW, h: MH }, ins = G.view.inset || {};
+    const px = (v) => Math.max(0, +v || 0);
     return {
-      x: mw <= vw ? -Math.floor((vw - mw) / 2) : U.clamp(camTX - vw / 2, 0, mw - vw),
-      y: mh <= vh ? -Math.floor((vh - mh) / 2) : U.clamp(camTY - vh / 2, 0, mh - vh),
+      x: axisGoal(camTX, vw, m.w * TS, px(ins.left), px(ins.right)),
+      y: axisGoal(camTY, vh, m.h * TS, px(ins.top), px(ins.bottom)),
     };
   }
   function applyCam() { W.cam.x = Math.round(camFX); W.cam.y = Math.round(camFY); }
@@ -1686,6 +1728,7 @@
       ctx.drawImage(home.canvas, -camX, -camY);
     } else {
       const fr = isl.frames[((time / FRAME_T) | 0) % NF] || isl.frames[0];
+      if (camX < 0 || camY < 0 || camX + vw > PW || camY + vh > PH) { ctx.fillStyle = PAL.deep; ctx.fillRect(0, 0, vw, vh); } // 가려지는 띠(맵 밖)
       const sx = U.clamp(camX, 0, PW - 1), sy = U.clamp(camY, 0, PH - 1);
       const sw = Math.min(vw, PW - sx), sh = Math.min(vh, PH - sy);
       ctx.drawImage(fr, sx, sy, sw, sh, sx - camX, sy - camY, sw, sh);

@@ -37,6 +37,7 @@
 }
 
 .ui {
+  --zone-h: min(220px, 55vh);   /* 조이스틱이 차지하는 아래쪽 높이 */
   font-family: 'Galmuri11', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
   font-size: var(--fs);
   line-height: 1.45;
@@ -131,7 +132,7 @@
 .empty { padding: 28px 12px; text-align: center; color: var(--khaki); line-height: 1.8; }
 
 /* ═════════ HUD ═════════ */
-.hud { position: absolute; inset: 0; z-index: 10; }
+.hud { position: absolute; inset: 0; z-index: 13; }
 .hud .patch { --px: 2px; }
 .ui[data-mode="title"] .hud, .ui[data-mode="title"] .toasts-side { display: none; }
 
@@ -150,6 +151,7 @@
 @keyframes low-blink { 50% { background-color: var(--red); background-image: none; box-shadow: none; } }
 
 .hud-pet { display: flex; align-items: center; gap: 6px; padding: 1px 9px 1px 3px; min-height: 36px; text-align: left; }
+.pet-tx { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pet-name { color: var(--white); }
 .hearts { display: inline-flex; gap: 2px; }
 .ui .hud-pet:hover, .ui .hud-quest:hover, .ui .mbtn:hover { --bg: var(--pine2); }
@@ -202,7 +204,8 @@
 /* ═════════ 토스트 ═════════ */
 .toasts-side { position: absolute; left: var(--m); bottom: var(--m); z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 13px; }
 .toasts-top { position: absolute; left: 0; right: 0; top: var(--m); z-index: 35; display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 0 12px; }
-.toasts-top .toast { pointer-events: auto; }
+.toasts-top .toast { pointer-events: none; }
+.ui[data-mode="panel"] .toasts-top .toast { pointer-events: auto; }
 .toast { --px: 2px; animation: toast-in .2s steps(4) both; transition: opacity .28s steps(4); }
 .toast.out { opacity: 0; }
 .toast.bump { animation: toast-bump .22s steps(3); }
@@ -238,7 +241,7 @@
 /* ═════════ 터치 조작 ═════════ */
 .touch { display: none; position: absolute; inset: 0; z-index: 12; }
 .ui.is-touch[data-mode="play"] .touch, .ui.is-touch[data-mode="build"] .touch, .ui.is-touch[data-mode="fishing"] .touch { display: block; }
-.stick-zone { position: absolute; left: 0; bottom: 0; width: 48%; max-width: 230px; height: 220px; pointer-events: auto; touch-action: none; }
+.stick-zone { position: absolute; left: 0; bottom: 0; width: 48%; max-width: 230px; height: var(--zone-h); pointer-events: auto; touch-action: none; }
 .stick-base { --px: 4px; --bg: var(--dpine); --b1: var(--khaki); --b0: var(--ink); position: absolute; left: 30px; bottom: 34px; width: 92px; height: 92px; opacity: .62; }
 .stick-base.live { opacity: .9; }
 .stick-knob { --px: 3px; --bg: var(--canvas); --b1: var(--white); --b0: var(--bark); position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px 0 0 -18px; }
@@ -248,25 +251,40 @@
 .ui .tb.down { transform: translateY(3px); filter: brightness(.88); }
 
 /* ═════════ 꾸미기 모드 ═════════ */
+/* 한 줄짜리 낮은 띠: [꾸미기] [가구 칸들] [안내] [아늑함] [끝내기] */
 .build {
-  position: absolute; left: 0; right: 0; bottom: var(--m); z-index: 14; margin: 0 auto;
-  width: min(760px, calc(100% - var(--m) * 2)); display: flex; flex-direction: column; gap: 14px; --px: 2px;
+  --px: 2px;
+  position: absolute; left: 0; right: 0; bottom: 12px; z-index: 14; margin: 0 auto;
+  width: min(900px, calc(100% - var(--m) * 2));
+  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(170px, 280px) auto auto;
+  grid-template-areas: "tag tray side cozy end"; align-items: center; gap: 0 10px;
+  padding: 3px 6px 3px 8px; pointer-events: auto;
 }
-.b-bar { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px 4px 6px; pointer-events: auto; }
-.b-tag { flex: none; padding: 1px 7px 2px; font-weight: 700; color: #3b1d12; background: var(--fire); }
-.b-info { flex: 1; min-width: 0; color: var(--canvas); }
+.b-tag { grid-area: tag; padding: 1px 7px 2px; font-weight: 700; color: #3b1d12; background: var(--fire); }
+.b-tray { grid-area: tray; min-width: 0; }
+.tray { display: flex; gap: 8px; padding: 4px 3px; min-height: 48px; align-items: center; scrollbar-width: none; }
+.tray::-webkit-scrollbar { display: none; }
+.build .slot { width: 40px; height: 40px; }
+.tray-empty { color: var(--khaki); padding: 0 4px; font-size: var(--fs-s); }
+.b-side { grid-area: side; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.b-info { font-size: var(--fs-s); line-height: 1.35; color: var(--canvas); }
 .b-info.ok { color: var(--lleaf); }
 .b-info.bad { color: #ffab9f; }
 .b-info.warn { color: var(--glow); }
-.b-cozy { display: inline-flex; align-items: center; gap: 4px; color: var(--glow); }
-.b-end { --tap: 32px; margin: 3px; padding: 0 12px 3px; }
-.b-tray { padding: 8px; pointer-events: auto; }
-.tray { display: flex; gap: 10px; padding: 4px; min-height: 56px; align-items: center; }
-.tray-empty { color: var(--khaki); padding: 0 8px; }
-.b-keys { align-self: center; padding: 4px 10px 5px; font-size: var(--fs-s); color: var(--canvas); background: rgba(13, 33, 28, .78); }
+.b-keys { font-size: var(--fs-s); line-height: 20px; color: var(--khaki); white-space: nowrap; overflow: hidden; }
+.b-keys kbd { margin-left: 2px; }
+.b-keys .dot { margin: 0 3px; }
+.b-cozy { grid-area: cozy; display: inline-flex; align-items: center; gap: 4px; color: var(--glow); }
+.b-end { grid-area: end; --tap: 34px; margin: 3px 3px 6px; padding: 0 12px 3px; }
 .ui.is-touch .b-keys, .ui.is-touch .mb-k { display: none; }
 .ui[data-mode="build"] .hud-menu, .ui[data-mode="build"] .hud-quest, .ui[data-mode="build"] .hud-cozy,
 .ui[data-mode="build"] .toasts-side, .ui[data-mode="build"] .tip, .ui[data-mode="panel"] .tip, .ui[data-mode="cut"] .tip { display: none; }
+/* 터치 기기: 아래쪽은 조이스틱과 A 버튼 자리이므로 띠를 위로 올린다 */
+.ui.is-touch .build { top: var(--m); bottom: auto; }
+.ui.is-touch .build .slot { width: 46px; height: 46px; }
+.ui.is-touch .tray { min-height: 54px; }
+.ui.is-touch .b-end { --tap: 44px; }
+.ui.is-touch[data-mode="build"] .hud { display: none; }
 
 /* 칸(가방·트레이) */
 .slot { position: relative; flex: none; display: grid; place-items: center; width: 48px; height: 48px; background: var(--dpine); }
@@ -530,28 +548,40 @@
   .memo-l1 { line-height: 20px; }
   .cozy-l { display: none; }
   .hud-cozy { min-height: 28px; }
-  .hud-menu { top: 76px; bottom: auto; right: var(--m); gap: 8px; }
-  .mbtn { width: 42px; height: 42px; padding: 0; justify-content: center; }
+  .hud-menu { top: 76px; bottom: auto; right: var(--m); gap: 4px; }
+  .mbtn { width: 44px; height: 44px; padding: 0; justify-content: center; }
   .mb-l, .ui .mb-k { display: none; }
-  .hud-pet { min-height: 42px; padding-right: 7px; }
-  .pet-name { display: none; }
+  /* 반려동물: 이름 위, 하트 아래 두 줄. 메뉴 줄과 겹치지 않게 폭을 제한 */
+  .hud-pet { min-height: 44px; padding-right: 7px; gap: 5px; max-width: calc(100vw - 268px); }
+  .pet-tx { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .pet-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
   .hud-quest { max-width: calc(100vw - 20px); min-height: 34px; }
-  .hud-hint { bottom: 152px; }
-  .tip { bottom: 200px; }
+  /* 터치: 안내는 조이스틱 영역 바로 위에 */
+  .hud-hint { bottom: calc(var(--zone-h) + 12px); }
+  .tip { bottom: calc(var(--zone-h) + 56px); }
   .ui:not(.is-touch) .hud-hint { bottom: 20px; }
   .ui:not(.is-touch) .tip { bottom: 66px; }
 
-  .toasts-top { top: 172px; }
-  .toasts-side { bottom: 250px; gap: 11px; }
+  .toasts-top { top: 178px; gap: 12px; }
+  .toast.qdone { --px: 2px; gap: 10px; padding: 7px 14px 7px 9px; }
+  .stamp { padding: 4px 5px 5px; }
+  .toast.fishcard { --px: 2px; gap: 10px; padding: 6px 12px 6px 6px; }
+  .fc-pic { width: 52px; height: 52px; }
+  .toasts-side { bottom: calc(var(--zone-h) + 104px); gap: 11px; }
   .ui[data-mode="panel"] .toasts-top { top: 14px; }
   .ui:not(.is-touch) .toasts-side { bottom: var(--m); }
 
-  /* 꾸미기: 위쪽에 */
-  .build { top: var(--m); bottom: auto; gap: 12px; }
-  .b-end { order: 5; }
-  .b-info { font-size: var(--fs-s); line-height: 1.35; }
+  /* 꾸미기: 위쪽에, 두 줄(안내 / 가구 칸) */
+  .build {
+    top: var(--m); bottom: auto; grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "tag side cozy end" "tray tray tray tray"; gap: 2px 8px; padding: 4px 6px 4px 8px;
+  }
+  .b-keys { display: none; }
+  .build .slot { width: 46px; height: 46px; }
+  .tray { min-height: 54px; }
+  .b-end { --tap: 44px; }
   .ui[data-mode="build"] .hud { display: none; }
-  .ui[data-mode="build"] .toasts-top { top: 150px; }
+  .ui[data-mode="build"] .toasts-top { top: 138px; }
 
   /* 패널: 화면을 거의 채우는 시트 */
   .panel { width: calc(100% - 20px); height: calc(100% - 24px); padding: 12px 12px 14px; }
@@ -567,7 +597,7 @@
   .bag-detail { padding: 10px 12px; gap: 8px; }
   .d-act { margin-top: 2px; gap: 12px; }
   .subtabs { gap: 8px; }
-  .subtab { min-height: 40px; padding: 0 9px 2px; flex: 1 0 auto; }
+  .subtab { min-width: 44px; min-height: 44px; padding: 0 9px 2px; flex: 1 0 auto; }
   .rc { gap: 10px; padding: 8px 2px 9px 2px; }
   .rc-ic { width: 40px; height: 40px; }
   .rc-btn { min-width: 68px; padding: 0 10px 3px; }
@@ -597,13 +627,50 @@
   .btn.big { width: min(260px, 80vw); }
 }
 
+/* 아주 좁은 폰(360px): 하트를 한 단계 작게 */
+@media (max-width: 374px) {
+  .hud-pet .hearts img { width: 9px; height: 8px; }
+  .hud-pet .hearts { gap: 1px; padding: 2px 0; }
+}
+
 /* 키가 낮은 화면(가로로 든 폰) */
-@media (max-height: 460px) {
+@media (max-height: 480px) {
   .title.t-home { padding: 4vh 16px 5vh; }
   .ui .logo-row { font-size: 48px; }
   .t-menu { flex-direction: row; }
   .panel { height: calc(100% - 20px); padding-top: 10px; }
-  .t-card { gap: 6px; padding: 12px 16px; }
+  .title.t-look, .title.t-pet { padding: 10px 12px; }
+  .t-card { gap: 8px; padding: 12px 18px 12px; }
+  .t-stepno { display: none; }
+  .ui .t-h { font-size: var(--fs-l); margin: 0; }
+  .pick-stage { padding: 6px 4px 8px; }
+  .t-actions { margin-top: 2px; }
+  /* 반려동물 고르기: 왼쪽 미리보기, 오른쪽 무늬·이름, 아래 버튼 줄이 항상 보이게 */
+  .pet-card {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 6px 18px; align-items: start;
+    grid-template-areas: "h h" "kind row" "say row" "act act";
+  }
+  .pet-card .t-h { grid-area: h; }
+  .pet-card .kind-grid { grid-area: kind; }
+  .pet-card .pet-say { grid-area: say; font-size: var(--fs-s); }
+  .pet-card .pet-row { grid-area: row; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .pet-card .pet-col { gap: 5px; }
+  .pet-card .t-actions { grid-area: act; }
+}
+/* 터치 기기는 화면이 넓어도 탭을 손가락 크기로 */
+.ui.is-touch .p-tab, .ui.is-touch .subtab { min-width: 44px; min-height: 44px; }
+.ui.is-touch .p-close { width: 44px; height: 44px; }
+
+/* 가로로 든 터치 폰: 메뉴 줄을 위로 올려 A 버튼·조이스틱과 겹치지 않게 */
+@media (max-height: 480px) and (min-width: 701px) {
+  .ui.is-touch .hud-tl { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 12px; max-width: calc(100vw - 440px); }
+  .ui.is-touch .hud-quest { max-width: 100%; }
+  .ui.is-touch .hud-menu { top: var(--m); bottom: auto; right: 138px; gap: 8px; }
+  .ui.is-touch .mbtn { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .ui.is-touch .mb-l, .ui.is-touch .cozy-l { display: none; }
+  .ui.is-touch .memo { min-width: 96px; }
+  .ui.is-touch .toasts-top { top: 78px; }
+  .ui.is-touch .toasts-side { left: 240px; bottom: 60px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

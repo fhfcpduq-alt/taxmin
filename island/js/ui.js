@@ -333,6 +333,7 @@
     return (c - 0xac00) % 28 ? withB : noB;
   }
   const narrow = () => window.innerWidth <= 700;
+  const low = () => window.innerHeight <= 480; // 가로로 든 폰
   const sfx = (n) => { try { G.sfx(n); } catch (e) { /* 무시 */ } };
 
   /* 아이템 아이콘 <img> */
@@ -462,7 +463,7 @@
     const grid = el('div', 'pick-grid look-grid', { role: 'radiogroup', 'aria-label': '캠퍼 고르기' });
     const cards = [];
     LOOKS.forEach((name, i) => {
-      const cv = sprCanvas('p' + i + '_down', narrow() ? 3 : 4, { fps: i === T.look ? 5 : 0, w: 16, h: 24 });
+      const cv = sprCanvas('p' + i + '_down', narrow() || low() ? 3 : 4, { fps: i === T.look ? 5 : 0, w: 16, h: 24 });
       const b = button('pick' + (i === T.look ? ' on' : ''), [el('span', 'pick-stage', cv), el('span', 'pick-name', name)], () => {
         T.look = i; sfx('ui');
         cards.forEach((c, j) => {
@@ -485,7 +486,7 @@
 
   function renderTitlePet(box) {
     const kinds = {}, vars = [];
-    const big = narrow() ? 5 : 6;
+    const big = low() ? 3 : narrow() ? 5 : 6;
     const say = el('p', 'pet-say');
     const input = el('input', 'name-input', { type: 'text', maxlength: 6, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': '반려동물 이름', value: PETS[T.kind].def });
     E.nameInput = input;
@@ -591,7 +592,7 @@
     E.petName = el('span', 'pet-name');
     E.petHearts = el('span', 'hearts');
     for (let i = 0; i < 3; i++) E.petHearts.appendChild(el('img', 'ic', { width: 18, height: 16, alt: '', draggable: 'false' }));
-    E.pet = button('patch hud-pet', [E.petImg, E.petName, E.petHearts], () => { P.journalTab = 'pet'; openPanel('journal'); });
+    E.pet = button('patch hud-pet', [E.petImg, el('span', 'pet-tx', E.petName, E.petHearts)], () => { P.journalTab = 'pet'; openPanel('journal'); });
 
     E.questT = el('span', 'q-title');
     E.questP = el('span', 'q-prog');
@@ -689,8 +690,20 @@
 
   /* ═════════ 토스트 ═════════ */
   const toasts = [];
+  const bannerQ = []; // 좁은 화면에서 차례를 기다리는 달성/물고기 배너
+  const isCard = (t) => t.kind === 'quest' || t.kind === 'fish';
   function pushToast(node, life, box, extra) {
-    const t = Object.assign({ el: node, t: 0, life, box, out: false }, extra || {});
+    extra = extra || {};
+    if (box === E.banner && isCard(extra) && narrow()) {
+      const cur = toasts.find((t) => t.box === box && isCard(t) && !t.out);
+      if (cur) {
+        // 지금 떠 있는 배너는 조금 일찍 내리고, 새 배너는 줄을 세운다
+        cur.life = Math.min(cur.life, Math.max(cur.t + 0.4, 2.2));
+        if (bannerQ.length < 6) bannerQ.push({ node, life: Math.min(life, 3), extra });
+        return null;
+      }
+    }
+    const t = Object.assign({ el: node, t: 0, life, box, out: false }, extra);
     toasts.push(t);
     if (box === E.banner) node.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); t.t = Math.max(t.t, t.life); });
     box.appendChild(node);
@@ -709,6 +722,10 @@
         if (t.el.parentNode) t.el.parentNode.removeChild(t.el);
         toasts.splice(i, 1);
       }
+    }
+    if (bannerQ.length && !toasts.some((t) => t.box === E.banner && isCard(t))) {
+      const n = bannerQ.shift();
+      pushToast(n.node, n.life, E.banner, n.extra);
     }
   }
   function flash(text, ic) {
@@ -942,20 +959,28 @@
     else if (d.furn && furnAllowed(id)) { closePanel(); enterBuild(id); }
     else if (d.pet) doFeed(id);
   }
-  function doEat(id) {
-    if (!G.eat(id)) { sfx('error'); return; }
+  /* 물건을 다 써서 칸이 사라질 때 고를 이웃(같은 분류 우선) */
+  function bagNeighbor(id) {
+    const list = G.inv.list();
+    const i = list.findIndex((it) => it.id === id);
+    if (i < 0 || list[i].n > 1) return id;
+    const cat = list[i].def.cat;
+    const nx = list[i + 1], pv = list[i - 1];
+    if (nx && nx.def.cat === cat) return nx.id;
+    if (pv && pv.def.cat === cat) return pv.id;
+    return (nx || pv || { id: null }).id;
+  }
+  function useBag(id, fn) {
+    const next = bagNeighbor(id);
+    if (!fn(id)) { sfx('error'); return; }
+    if (!G.inv.has(id)) P.bagSel = next;
     refreshHUD();
     P.dirty = false;
     fillBag();
     popFx(P.bag && P.bag.detail);
   }
-  function doFeed(id) {
-    if (!G.feedPet(id)) { sfx('error'); return; }
-    refreshHUD();
-    P.dirty = false;
-    fillBag();
-    popFx(P.bag && P.bag.detail);
-  }
+  function doEat(id) { useBag(id, G.eat); }
+  function doFeed(id) { useBag(id, G.feedPet); }
   function popFx(node) { if (node) bump(node); }
 
   /* ── 제작 · 요리 공통 줄 ── */
@@ -1275,7 +1300,7 @@
           button('btn', '저장하기', () => {
             const ok = G.save();
             sfx(ok ? 'ui' : 'error');
-            setText(saved, ok ? '저장했어요.' : '저장하지 못했어요.');
+            setText(saved, ok ? '저장했어요.' : '이 브라우저에서는 저장이 유지되지 않아요. 창을 닫으면 사라져요.');
           }),
           button('btn ghost', '타이틀로', () => {
             askConfirm({ text: '지금까지의 캠프를 저장하고\n타이틀로 돌아갈까요?', yes: '돌아가기', no: '계속하기', onYes: () => { G.save(); hidePanel(); goTitle(); } });
@@ -1377,22 +1402,45 @@
   }
 
   /* ═════════ 꾸미기 모드 ═════════ */
-  const B = { sel: null, ptr: null, usePtr: false, tgt: null, ok: false, pick: null, dirty: false, shake: 0, info: '', note: '', noteT: 0 };
+  const B = { sel: null, ptr: null, usePtr: false, tgt: null, ok: false, pick: null, dirty: false, shake: 0, info: '', note: '', noteT: 0, lock: 0, insetT: 0 };
 
   function furnAllowed(id) {
     const d = G.FURN[id];
     if (!d) return false;
     return d.where === 'both' || (d.where === 'in') === (mapId() === 'home');
   }
+  /* 꾸미기 줄이 화면을 가리는 높이를 월드 카메라에 알려 준다(G.view.inset, 버퍼 px) */
+  function syncInset() {
+    const V = G.view;
+    if (!V) return;
+    const ins = V.inset || (V.inset = { top: 0, bottom: 0 });
+    let top = 0, bottom = 0;
+    if (G.mode === 'build' && E.build && !E.build.hidden) {
+      const r = E.build.getBoundingClientRect();
+      const k = V.scale || 1, edge = 4; // 픽셀 테두리가 바깥으로 나온 만큼
+      if (r.height > 0) {
+        if (r.top + r.height / 2 < window.innerHeight / 2) top = Math.ceil((r.bottom + edge) / k);
+        else bottom = Math.ceil((window.innerHeight - r.top + edge) / k);
+      }
+    }
+    if (ins.top !== top) ins.top = top;
+    if (ins.bottom !== bottom) ins.bottom = bottom;
+  }
   function enterBuild(sel) {
     if (!inited || fd.on || cf) return;
     if (P.name) closePanel();
     if (G.mode !== 'play' && G.mode !== 'build') return;
     B.sel = sel && G.inv.has(sel) && furnAllowed(sel) ? sel : null;
-    B.usePtr = false; B.pick = null; B.tgt = null; B.note = ''; B.info = null;
+    if (!B.sel) {
+      // 놓을 수 있는 가구가 한 종류뿐이면 바로 집어 든다
+      const ids = G.inv.list().filter((it) => it.def.furn && G.FURN[it.id] && furnAllowed(it.id)).map((it) => it.id);
+      if (ids.length === 1) B.sel = ids[0];
+    }
+    B.usePtr = false; B.pick = null; B.tgt = null; B.note = ''; B.info = null; B.lock = 0;
     G.setMode('build');
     E.build.hidden = false;
     fillTray();
+    syncInset();
     sfx('open');
   }
   function exitBuild(silent) {
@@ -1402,6 +1450,7 @@
       G.setMode('play');
       if (!silent) sfx('close');
     }
+    syncInset();
   }
   function fillTray() {
     if (!E.tray) return;
@@ -1488,6 +1537,7 @@
       if (o) {
         G.inv.remove(B.sel, 1);
         sfx('place');
+        B.lock = 0.4; // 연달아 누른 두 번째 입력이 방금 놓은 가구를 거두지 않게
         if (!G.inv.has(B.sel)) B.sel = null;
         fillTray();
         refreshHUD();
@@ -1497,6 +1547,7 @@
         setNote('여기엔 놓을 수 없어요');
       }
     } else if (B.pick) {
+      if (B.lock > 0) return;
       const o = B.pick;
       let ok = false;
       try { ok = !!(W.unplace && W.unplace(o)); } catch (e) { console.error('[ui] unplace', e); }
@@ -1513,6 +1564,9 @@
     const a = G.input.axis();
     if (a.x || a.y) B.usePtr = false; // 걸으면 다시 앞 칸 기준
     if (B.shake > 0) B.shake -= dt;
+    if (B.lock > 0) B.lock -= dt;
+    B.insetT -= dt;
+    if (B.insetT <= 0) { B.insetT = 0.5; syncInset(); }
     if (B.noteT > 0) { B.noteT -= dt; if (B.noteT <= 0) B.note = ''; }
     if (B.dirty) fillTray();
     computeTarget();
@@ -1522,7 +1576,7 @@
     if (B.note) { text = B.note; cls = 'warn'; }
     else if (d) { text = d.name + ' · ' + (B.ok ? '놓을 수 있어요' : '여기엔 놓을 수 없어요'); cls = B.ok ? 'ok' : 'bad'; }
     else if (B.pick && G.FURN[B.pick.id]) { text = G.FURN[B.pick.id].name + ' · 거둘 수 있어요'; cls = 'ok'; }
-    else text = touch ? '가구를 고른 뒤 놓을 칸을 톡 눌러요. 놓인 가구를 누르면 거둬요.' : '가구를 고르고 놓을 칸을 가리켜요. 놓인 가구를 가리키면 거둘 수 있어요.';
+    else text = touch ? '가구를 고르고 놓을 칸을 톡 눌러요. 놓인 가구를 누르면 거둬요.' : '가구를 고르고 놓을 칸을 가리켜요. 놓인 가구는 거둘 수 있어요.';
     const key = cls + '|' + text;
     if (B.info !== key) { B.info = key; E.buildInfo.className = 'b-info ' + cls; setText(E.buildInfo, text); }
     setText(E.buildCozy, cozy());
@@ -1646,6 +1700,7 @@
     if (touch === on) return;
     touch = on;
     if (root) root.classList.toggle('is-touch', on);
+    syncInset();
   }
 
   /* 캔버스 가리키기(꾸미기 모드) */
@@ -1801,6 +1856,7 @@
     if (m !== 'panel' && cf && cf.setMode) { cf = null; E.confirm.hidden = true; }
     if (m !== 'build' && E.build && !E.build.hidden) { E.build.hidden = true; B.sel = null; B.tgt = null; }
     if (m === 'build' && E.build && E.build.hidden) { E.build.hidden = false; fillTray(); }
+    syncInset();
     if (m === 'title') { T.step = 'home'; if (E.title) renderTitle(); if (E.tip) { E.tip.hidden = true; tip.t = 0; } setHint(null); }
     if (m === 'panel' || m === 'cut' || m === 'title') { G.input.clear(); resetStick(); }
     if (m !== 'play' && m !== 'fishing') { if (E.hint) E.hint.dataset.off = '1'; } else if (E.hint) delete E.hint.dataset.off;
@@ -1828,14 +1884,15 @@
     E.tray = el('div', 'tray scroll-x');
     E.buildInfo = el('span', 'b-info');
     E.buildCozy = el('b');
-    E.build = el('div', 'build', { hidden: true },
-      el('div', 'b-bar patch',
-        el('span', 'b-tag', '꾸미기'),
-        E.buildInfo,
-        el('span', 'b-cozy', sprImg('ui_cozy', 1), E.buildCozy),
-        button('btn b-end', '끝내기', () => exitBuild())),
-      el('div', 'b-tray patch stitch', E.tray),
-      el('p', 'b-keys', keyLine([[['Space'], '놓기 · 거두기'], [['F'], '다음 가구'], [['B'], '끝내기']])));
+    E.build = el('div', 'build patch', { hidden: true },
+      el('span', 'b-tag', '꾸미기'),
+      el('div', 'b-tray', E.tray),
+      el('div', 'b-side', E.buildInfo,
+        el('p', 'b-keys', keyLine([[['Space'], '놓기·거두기'], [['F'], '다음'], [['B'], '끝내기']]))),
+      el('span', 'b-cozy', sprImg('ui_cozy', 1), E.buildCozy),
+      button('btn b-end', '끝내기', () => exitBuild()));
+    // 스크롤 막대가 없어도 휠로 가구 칸을 넘길 수 있게
+    E.tray.addEventListener('wheel', (e) => { E.tray.scrollLeft += e.deltaY || e.deltaX; e.preventDefault(); }, { passive: false });
     root.appendChild(E.build);
 
     // 패널
@@ -1888,6 +1945,10 @@
       if (d && d.isNew) showTip(12);
     });
     bus.on('saved', () => { /* 조용히 저장 */ });
+    // 클라우드에서 더 최근 저장을 받아오면 타이틀 첫 화면에 [이어하기]가 나타나게 다시 그린다
+    bus.on('save:restored', () => { if (G.mode === 'title' && T.step === 'home' && !cf && !fd.on) renderTitle(); });
+    bus.on('resize', () => syncInset());
+    window.addEventListener('resize', () => syncInset());
 
     inited = true;
     applyMode(G.mode);

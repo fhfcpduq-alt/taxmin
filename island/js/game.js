@@ -21,6 +21,10 @@
   const ARROW_SPEED = 230;
   const FIRE_RANGE = 3 * TILE; // 불멍 판정(모닥불 3칸)
   const PET_MAX_PER_DAY = 5;
+  const SIT_UP = 7;           // 앉은 모습을 의자 바닥선에서 이만큼 올려 그린다(의자 앞면이 보이게)
+  const RETRIEVE_MAX = 6;     // 사냥감 물어 오기 제한 시간(초). 넘으면 바로 지급
+  const ALERT_RANGE = 9 * 16; // 강아지가 동물 기척을 알아채는 거리
+  const ALERT_CD = 25, WATER_CD = 40;
   const DIRV = { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } };
 
   const NODE_HINT = {
@@ -109,13 +113,18 @@
     const p = G.state.player;
     p.energy = U.clamp(p.energy + v, 0, 100);
   }
-  function giveDrops(drops) {
+  /** 드롭 표를 굴려 [{id, n}] 로 */
+  function rollDrops(drops) {
+    const out = [];
     for (const d of drops || []) {
       if (d.p != null && Math.random() > d.p) continue;
       const n = U.randi(d.min, d.max);
-      if (n > 0) G.inv.add(d.id, n);
+      if (n > 0) out.push({ id: d.id, n });
     }
+    return out;
   }
+  function giveItems(items) { for (const it of items) G.inv.add(it.id, it.n); }
+  function giveDrops(drops) { giveItems(rollDrops(drops)); }
   /** (x,y) 근처에서 반경 r 충돌 상자가 안 막히는 자리 찾기 */
   function freeSpotNear(x, y, r) {
     if (!wx.blocked(x, y - r, r)) return { x, y };
@@ -164,6 +173,8 @@
       x: st.x, y: st.y, dir: 'down', state: 'follow',
       anim: 0, rest: 0, stuck: 0, happy: 0, sleepFx: 0,
       gift: null, giftT: nextGiftDelay(), fetch: null, moving: false, run: false,
+      ret: null,                 // 사냥감 물어 오기 {x, y, items, t, phase}
+      alert: null, alertCd: 4, waterCd: 8, chasing: false,
     };
     animals = []; arrows = []; F = null;
     clock = 0; lastHint = undefined; curTarget = null;
@@ -355,7 +366,7 @@
 
     // 반려동물 후보 — 선물을 물고 있으면 더 넉넉하게
     let petT = null, petD = 1e9, petWide = false;
-    if (pet && pet.state !== 'fetch') {
+    if (pet && pet.state !== 'fetch' && pet.state !== 'retrieve') {
       const pd = U.dist(fx, fy, pet.x, pet.y - 5);
       const pc = U.dist(cx, cy, pet.x, pet.y - 5);
       if (pd < 15) { petT = true; petD = pd; }
@@ -609,14 +620,17 @@
     burst('puff', a.x, a.y - 5, 1, 0);
     burst('sparkle', a.x, a.y - 6, 2, 5);
     G.sfx('puff');
-    giveDrops(a.def.drops);
+    const items = rollDrops(a.def.drops);
+    // 친해진 반려동물은 사냥감을 물어다 준다. 안 되는 상황이면 바로 받는다
+    if (canRetrieve()) startRetrieve(a.x, a.y, items);
+    else giveItems(items);
     G.stat('hunt');
     G.stat('hunt_' + a.kind);
   }
 
   /* ═════════ 앉기 / 불멍 ═════════ */
   function sitOn(obj) {
-    const sx = obj.tx * TILE + TILE / 2, sy = (obj.ty + 1) * TILE - 3;
+    const sx = obj.tx * TILE + TILE / 2, sy = (obj.ty + 1) * TILE - SIT_UP;
     P.sit = { obj, rx: P.x, ry: P.y, acc: 0, fxT: U.rand(1.5, 3), fire: false, t: 0 };
     P.x = sx; P.y = sy; P.dir = 'down';
     P.moving = false;
@@ -659,7 +673,7 @@
     if (isBedtime()) {
       ask('오늘 하루를 마무리하고 잘까요?', '잘래요', '아직이요', doSleep);
     } else {
-      ask('아직 잘 시간이 아니에요. 잠깐 낮잠을 잘까요?', '낮잠 자기', '괜찮아요', doNap);
+      ask('아직 잘 시간이 아니에요. 저녁 6시부터 잘 수 있어요.\n잠깐 낮잠을 잘까요?', '낮잠 자기', '괜찮아요', doNap);
     }
   }
   function useNap() {
@@ -743,6 +757,7 @@
 
   /* ═════════ 집 드나들기 ═════════ */
   function moveToMap(id) {
+    finishRetrieve(false); // 물어 오던 중이면 바로 받는다
     if (hasW('setMap') && wx.cur() !== id) G.world.setMap(id);
     G.state.player.map = wx.cur();
     arrows.length = 0;
@@ -960,6 +975,7 @@
     const a = {
       kind, def, x, y, hp: def.hp, face: Math.random() < 0.5 ? -1 : 1,
       state: 'idle', t: U.rand(0.5, 3), ang: 0, fleeAng: 0, anim: U.rand(0, 3), hop: 0, stuck: 0,
+      near: !!pet && U.dist(x, y, pet.x, pet.y) < ALERT_RANGE, // 이미 범위 안에서 생겼으면 '새로 들어온' 게 아니다
     };
     animals.push(a);
     return a;
@@ -1060,19 +1076,130 @@
   }
   function petSfx() { G.sfx(G.state.pet.kind === 'cat' ? 'meow' : 'bark'); }
   function petHappy(sec, sound) {
-    if (!pet || pet.state === 'fetch') return;
+    if (!pet || pet.state === 'fetch' || pet.state === 'retrieve') return;
     pet.happy = Math.max(pet.happy, sec);
     if (pet.state === 'sleep') pet.state = 'sit';
     if (sound) petSfx();
   }
+  /** 반려동물을 주인 곁 빈자리로 옮긴다. 주인과 겹쳐 보이지 않게 16px 이상 떨어뜨린다(위아래를 볼 때는 옆, 옆을 볼 때는 등 뒤) */
   function petToPlayer(puff) {
     const d = DIRV[P.dir];
-    const s = freeSpotNear(P.x - d.x * 14 + (d.x ? 0 : 12), P.y - d.y * 8 + (d.y ? 0 : 2), R_PET);
+    const px = P.sit ? P.sit.rx : P.x, py = P.sit ? P.sit.ry : P.y;
+    const cands = d.x
+      ? [[-d.x * 18, 0], [-d.x * 18, -10], [-d.x * 18, 10], [0, 18], [0, -18], [d.x * 18, 0]]
+      : [[18, 0], [-18, 0], [18, -d.y * 10], [-18, -d.y * 10], [20, d.y * 10], [-20, d.y * 10], [0, -d.y * 18]];
+    let s = null;
+    for (const c of cands) {
+      const x = px + c[0], y = py + c[1];
+      if (!wx.blocked(x, y - R_PET, R_PET)) { s = { x, y }; break; }
+    }
+    if (!s) s = freeSpotNear(px + 18, py, R_PET);
     pet.x = s.x; pet.y = s.y;
-    pet.stuck = 0; pet.rest = 0; pet.moving = false;
+    pet.stuck = 0; pet.rest = 0; pet.moving = false; pet.chasing = false;
     if (pet.state === 'fetch') { pet.state = 'follow'; pet.fetch = null; }
+    else if (pet.state === 'retrieve') finishRetrieve(false);
     else if (pet.state === 'sleep') pet.state = 'sit';
     if (puff) wx.fx('puff', pet.x, pet.y - 5);
+  }
+
+  /* ───────── 사냥감 물어 오기 ─────────
+   * 잡은 자리로 달려가 물고 돌아와 건넨다. 아이템은 pet.ret.items 에 들고 있다가 도착하면 지급.
+   * 어떤 경우에도 잃어버리지 않게: 시간 초과·맵 이동·순간이동·저장 시점에는 바로 지급한다.
+   */
+  function canRetrieve() {
+    if (!pet || !G.state || G.petLevel() < 1 || !onIsland() || collapsing) return false;
+    if (pet.gift || pet.ret) return false;
+    return pet.state === 'follow' || pet.state === 'sit';
+  }
+  function startRetrieve(x, y, items) {
+    if (!items.length) return;
+    pet.ret = { x, y, items, t: 0, phase: 0, wait: 0 };
+    pet.state = 'retrieve';
+    pet.stuck = 0; pet.happy = 0; pet.alert = null;
+  }
+  /** 들고 있던 것을 지급하고 물어 오기를 끝낸다. delivered=true 면 주인에게 직접 건넨 것 */
+  function finishRetrieve(delivered) {
+    const r = pet && pet.ret;
+    if (!r) return;
+    pet.ret = null;
+    if (pet.state === 'retrieve') { pet.state = 'follow'; pet.rest = 0; pet.stuck = 0; }
+    giveItems(r.items);
+    if (delivered) {
+      petHappy(1.0, true);
+      wx.fx('heart', pet.x, pet.y - 14);
+      G.stat('petfetch');
+    }
+  }
+  function updateRetrieve(dt, gx, gy, d) {
+    const r = pet.ret;
+    const cat = G.state.pet.kind === 'cat';
+    const speed = cat ? 86 : 104; // 고양이는 조금 느긋하게
+    if (r.phase === 0) { // 잡은 자리로 달려간다
+      pet.moving = true; pet.run = true;
+      petMoveToward(r.x, r.y, speed, dt);
+      const dd = U.dist(pet.x, pet.y, r.x, r.y);
+      if (dd < 7 || (pet.stuck > 0.7 && dd < 40)) { r.phase = 1; r.wait = cat ? 0.45 : 0.25; pet.stuck = 0; }
+    } else if (r.phase === 1) { // 덥석
+      r.wait -= dt;
+      if (r.wait <= 0) { r.phase = 2; wx.fx('dust', pet.x, pet.y - 2); }
+    } else { // 물고 돌아온다
+      pet.moving = true; pet.run = true;
+      petMoveToward(gx, gy, speed, dt);
+      if (d < 22) { finishRetrieve(true); return; }
+    }
+    if (r.t > RETRIEVE_MAX) finishRetrieve(false); // 못 돌아오면 그냥 받은 걸로
+  }
+
+  /* ───────── 기척 알림 ─────────
+   * 강아지(친밀도 1단계↑): 사냥할 수 있는 동물이 9칸 안에 새로 들어오면 그쪽을 보며 느낌표 + 작게 짖는다.
+   * 고양이: 물가 4칸 안에서 가끔 물 쪽을 보며 갸웃(분위기용).
+   */
+  function faceToward(x, y) {
+    const dx = x - pet.x, dy = y - pet.y;
+    if (Math.abs(dx) >= Math.abs(dy)) pet.dir = dx < 0 ? 'left' : 'right';
+    else pet.dir = dy < 0 ? 'up' : 'down';
+  }
+  function updateAlerts(dt) {
+    if (pet.alertCd > 0) pet.alertCd -= dt;
+    if (pet.waterCd > 0) pet.waterCd -= dt;
+    if (pet.alert) { pet.alert.t -= dt; if (pet.alert.t <= 0) pet.alert = null; }
+    if (!onIsland()) return;
+    const dog = G.state.pet.kind !== 'cat';
+    const calm = (pet.state === 'follow' || pet.state === 'sit') && !pet.gift && !P.sit && pet.happy <= 0;
+    if (dog) {
+      // 범위 안팎을 계속 기록해 두고, '새로 들어온' 순간만 알린다
+      let found = null;
+      for (const a of animals) {
+        const inside = U.dist(a.x, a.y, pet.x, pet.y) < ALERT_RANGE;
+        if (inside && !a.near && !a.def.hand && !found) found = a;
+        a.near = inside;
+      }
+      if (found && calm && pet.alertCd <= 0 && G.petLevel() >= 1) {
+        pet.alertCd = ALERT_CD;
+        pet.alert = { t: 1.2, kind: 'bang', x: found.x, y: found.y };
+        faceToward(found.x, found.y);
+        G.sfx('bark', { vol: 0.45 });
+      }
+    } else if (calm && pet.waterCd <= 0 && pet.state === 'sit') {
+      pet.waterCd = 1; // 1초에 한 번만 살핀다
+      const w = nearestWater(pet.x, pet.y, 4);
+      if (w && Math.random() < 0.3) {
+        pet.waterCd = WATER_CD;
+        pet.alert = { t: 1.5, kind: 'question', x: w.x, y: w.y };
+        faceToward(w.x, w.y);
+      }
+    }
+  }
+  function nearestWater(x, y, tiles) {
+    const cx = tileOf(x), cy = tileOf(y);
+    let best = null, bd = tiles * TILE;
+    for (let ty = cy - tiles; ty <= cy + tiles; ty++) for (let tx = cx - tiles; tx <= cx + tiles; tx++) {
+      if (!wx.isWater(tx, ty)) continue;
+      const wxp = tx * TILE + TILE / 2, wyp = ty * TILE + TILE / 2;
+      const dd = U.dist(x, y, wxp, wyp);
+      if (dd < bd) { bd = dd; best = { x: wxp, y: wyp }; }
+    }
+    return best;
   }
   function petThePet() {
     facePoint(pet.x, pet.y - 5);
@@ -1119,12 +1246,21 @@
     const island = onIsland();
     // 선물 타이머 (섬에서만, 조작 중에만 흐른다)
     if (active && island && !pet.gift && pet.state !== 'fetch' && G.mode !== 'build') pet.giftT -= dt;
+    if (pet.ret && pet.state !== 'retrieve') finishRetrieve(false); // 상태가 어긋났으면 들고 있던 것부터 지급(유실 방지)
+    if (active && pet.ret) pet.ret.t += dt; // 물어 오기 제한 시간은 어떤 상태에서도 흐른다
+    if (active) updateAlerts(dt);
     if (pet.happy > 0) { pet.happy -= dt; return; }
     if (!active) return;
 
     // 주인이 앉아 있으면 일어설 자리(의자 옆)를 기준으로 삼는다
     const gx = P.sit ? P.sit.rx : P.x, gy = P.sit ? P.sit.ry : P.y;
     const d = U.dist(pet.x, pet.y, gx, gy);
+
+    // 사냥감 물어 오기
+    if (pet.state === 'retrieve') {
+      if (!pet.ret || !island) { finishRetrieve(false); pet.state = 'follow'; }
+      else { updateRetrieve(dt, gx, gy, d); return; }
+    }
 
     // 선물 찾으러 다녀오기
     if (pet.state === 'fetch') {
@@ -1156,6 +1292,7 @@
     if (island && !pet.gift && pet.giftT <= 0 && pet.state !== 'sleep' && G.mode !== 'build') { startFetch(); return; }
 
     const night = G.time.isNight();
+    if (pet.alert && d < 70) { pet.rest = 0; return; } // 기척을 느끼면 잠깐 멈춰 서서 그쪽을 본다
     if (pet.state === 'follow') {
       const far = d > 30;
       if (far || (pet.chasing && d > 21)) {
@@ -1319,7 +1456,7 @@
     } else if (pet.moving) {
       const sdir = pet.dir === 'left' || pet.dir === 'right' ? 'side' : pet.dir;
       S.draw(ctx, base + sdir, x, y, Math.floor(pet.anim * (pet.run ? 12 : 8)) % 4, flip);
-    } else if (pet.state === 'sit' || (pet.state === 'fetch' && pet.fetch && pet.fetch.phase === 1)) {
+    } else if (!pet.alert && (pet.state === 'sit' || (pet.state === 'fetch' && pet.fetch && pet.fetch.phase === 1) || (pet.ret && pet.ret.phase === 1))) {
       S.draw(ctx, base + 'sit', x, y, 0, flip);
     } else {
       const sdir = pet.dir === 'left' || pet.dir === 'right' ? 'side' : pet.dir;
@@ -1329,6 +1466,16 @@
     if (pet.gift && pet.state !== 'fetch') {
       const bob = Math.round(Math.sin(clock * 5) * 1.2);
       S.draw(ctx, 'fx_bang', x + 1, y - 22 + bob, 0, false);
+    } else if (pet.alert) {
+      // 기척 알림(강아지 느낌표 / 고양이 갸웃)
+      const k = pet.alert.kind === 'question' ? 'fx_question' : 'fx_bang';
+      const pop = pet.alert.kind === 'bang' ? Math.round(Math.abs(Math.sin(pet.alert.t * 10)) * 2) : 0;
+      S.draw(ctx, k, x + 1, y - 22 - pop, 0, false);
+    }
+    // 사냥감을 물고 돌아오는 중: 물고 있는 것을 머리 위에 보여 준다
+    if (pet.ret && pet.ret.phase === 2 && pet.ret.items.length && S.has('i_' + pet.ret.items[0].id)) {
+      const bob = Math.round(Math.abs(Math.sin(pet.anim * 12)) * 2);
+      S.draw(ctx, 'i_' + pet.ret.items[0].id, x - 8, y - 27 - bob, 0, false);
     }
   }
 
@@ -1446,6 +1593,20 @@
   });
   G.bus.on('home:upgrade', () => { pendingUnstuck = true; });
   G.bus.on('placed', () => { pendingUnstuck = true; });
+  // 월드가 가구를 놓으며 반려동물을 밀어냈다 → 런타임 좌표도 그 자리로
+  G.bus.on('pet:nudge', (e) => {
+    if (!ready || !pet || !e || !isFinite(e.x) || !isFinite(e.y)) return;
+    pet.x = e.x; pet.y = e.y;
+    pet.stuck = 0; pet.moving = false;
+    if (G.state && G.state.pet) { G.state.pet.x = e.x; G.state.pet.y = e.y; }
+  });
+  // 물어 오는 중에 저장되면, 들고 있던 것을 바로 지급하고 다시 저장한다(저장본에 빠지는 일이 없게)
+  let resaving = false;
+  G.bus.on('saved', () => {
+    if (!ready || resaving || !pet || !pet.ret) return;
+    resaving = true;
+    try { finishRetrieve(false); G.save(); } finally { resaving = false; }
+  });
   G.bus.on('pet:fed', () => { if (ready && pet) { petHappy(1.4, false); burst('heart', pet.x, pet.y - 14, 2, 4); } });
   G.bus.on('mode', (e) => {
     if (!ready) return;
@@ -1545,7 +1706,8 @@
       return {
         mode: G.mode, map: wx.cur(),
         player: { x: P.x, y: P.y, dir: P.dir, moving: P.moving, sit: !!P.sit, fire: !!(P.sit && P.sit.fire), action: P.action ? P.action.kind : null },
-        pet: { x: pet.x, y: pet.y, state: pet.state, gift: pet.gift, happy: pet.happy > 0, giftT: pet.giftT },
+        pet: { x: pet.x, y: pet.y, dir: pet.dir, state: pet.state, gift: pet.gift, happy: pet.happy > 0, giftT: pet.giftT,
+          ret: pet.ret ? { phase: pet.ret.phase, t: pet.ret.t, items: pet.ret.items } : null, alert: pet.alert ? pet.alert.kind : null },
         animals: animals.map((a) => ({ kind: a.kind, x: Math.round(a.x), y: Math.round(a.y), state: a.state, hp: a.hp })),
         arrows: arrows.length,
         fishing: F ? { phase: F.phase, wait: F.wait, fish: F.fish, prog: F.prog, pos: F.pos, zc: F.zc, zh: F.zh, kind: F.kind } : null,

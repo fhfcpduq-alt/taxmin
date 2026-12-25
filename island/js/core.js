@@ -450,7 +450,7 @@
       if (!G.world || !G.world.nearFurn) return false;
       const p = G.state.player;
       const ids = r.station === 'fire' ? ['campfire', 'fireplace'] : [r.station];
-      return ids.some((id) => G.world.nearFurn(id, p.x, p.y, 3.5));
+      return ids.some((id) => G.world.nearFurn(id, p.x, p.y, 4.5));
     },
     /** 만들 수 없는 이유(문자열) 또는 null */
     why(r) {
