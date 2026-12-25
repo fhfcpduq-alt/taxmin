@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>game stub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<!-- 게임플레이 섹터 테스트 전용: js/world.js 대신 tools/stub_world.js 를 쓴다. ?noui 를 붙이면 UI·사운드 없이 -->
+<style>
+  @font-face { font-family: 'Galmuri11'; src: url('../fonts/Galmuri11.woff2') format('woff2'); font-weight: 400; }
+  html,body{height:100%;margin:0}
+  body{background:#16352e;color:#f3e2bd;overflow:hidden;font-family:'Galmuri11',sans-serif;font-size:14px;touch-action:none;user-select:none}
+  #stage{position:fixed;inset:0;overflow:hidden;background:#1b3f6b}
+  #game{position:absolute;left:0;top:0;image-rendering:pixelated;display:block}
+  #ui{position:absolute;inset:0;pointer-events:none}
+</style>
+<link rel="stylesheet" href="../css/ui.css">
+</head><body>
+<div id="stage"><canvas id="game" width="320" height="180"></canvas><div id="ui"></div></div>
+<script src="../js/core.js"></script>
+<script src="../js/data.js"></script>
+<script>
+  // 있는 파일만 불러온다(없어도 진행)
+  const noui = location.search.includes('noui');
+  const w = (f) => document.write('<script src="' + f + '"><\/script>');
+  w('../js/sprites_chars.js'); w('../js/sprites_objs.js');
+  if (!noui) w('../js/audio.js');
+  w('stub_world.js'); w('../js/game.js');
+  if (!noui) w('../js/ui.js');
+  w('../js/main.js');
+</script>
+</body></html>

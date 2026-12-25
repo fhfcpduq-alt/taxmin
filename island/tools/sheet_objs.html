@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>도트 B 접촉 시트</title>
+<style>
+  html, body { margin: 0; background: #16352e; color: #1b1a26; font: 11px/1.2 monospace; }
+  .zone { padding: 8px 10px 12px; }
+  .zone h2 { margin: 0 0 6px; font-size: 13px; color: #1b1a26; }
+  .grass { background: #6fb04a; }
+  .sand { background: #ecd9a3; }
+  .floor { background: #b89a66; }
+  .dark { background: #1f4b3a; }
+  .dark h2, .dark .cell span { color: #f3e2bd; }
+  .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+  .cell { display: flex; flex-direction: column; align-items: center; }
+  .cell .frames { display: flex; align-items: flex-end; gap: 4px; }
+  .cell canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+  .cell span { margin-top: 3px; white-space: nowrap; }
+  .sub { flex-basis: 100%; height: 0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="../js/core.js"></script>
+<script src="../js/data.js"></script>
+<script src="../js/sprites_objs.js"></script>
+<script>
+(function () {
+  'use strict';
+  // 구역만 크게 보기: node tools/shot.mjs out.png --page tools/sheet_objs.html --js "sheet({only:'icons', mul:2})"
+  //  only: nature | homes | out | in | icons,  mul: 확대 배율 곱,  tile: 16px 격자 표시
+  let only = null, mul = 1, tile = false;
+  const root = document.getElementById('root');
+  const S = G.sprites;
+
+  function cell(name, parent, scaleOverride) {
+    const s = S.get(name);
+    const d = document.createElement('div'); d.className = 'cell';
+    const fr = document.createElement('div'); fr.className = 'frames';
+    if (!s) { fr.textContent = '없음!'; fr.style.color = '#f0f'; }
+    else {
+      const scale = (scaleOverride || (s.fw <= 16 && s.fh <= 16 ? 6 : 4)) * mul;
+      for (let f = 0; f < s.frames; f++) {
+        const c = document.createElement('canvas'); c.width = s.fw; c.height = s.fh;
+        const x = c.getContext('2d');
+        if (tile) { x.fillStyle = 'rgba(255,255,255,0.12)'; for (let j = 0; j * 16 < s.fh + 16; j++) for (let i = 0; i * 16 < s.fw; i++) if ((i + j) % 2 === 0) x.fillRect(i * 16, s.fh - (j + 1) * 16, 16, 16); }
+        x.drawImage(s.canvas, f * s.fw, 0, s.fw, s.fh, 0, 0, s.fw, s.fh);
+        c.style.width = s.fw * scale + 'px'; c.style.height = s.fh * scale + 'px';
+        fr.appendChild(c);
+      }
+    }
+    d.appendChild(fr);
+    const lab = document.createElement('span'); lab.textContent = name + (s ? ' ' + s.fw + '×' + s.fh + (s.frames > 1 ? ' ×' + s.frames : '') : '');
+    d.appendChild(lab);
+    parent.appendChild(d);
+  }
+  function zone(cls, title, names, scaleOverride) {
+    const z = document.createElement('div'); z.className = 'zone ' + cls;
+    const h = document.createElement('h2'); h.textContent = title; z.appendChild(h);
+    const r = document.createElement('div'); r.className = 'row'; z.appendChild(r);
+    for (const n of names) {
+      if (n === '|') { const s = document.createElement('div'); s.className = 'sub'; r.appendChild(s); continue; }
+      cell(n, r, scaleOverride);
+    }
+    root.appendChild(z);
+  }
+
+  const beach = ['tree_palm', 'tree_palm_empty', 'driftwood', 'shell', 'crate', 'pebble'];
+  const natureGrass = ['tree_pine', 'tree_broad', 'stump', 'rock', 'ore', 'bush', 'bush_berry', 'mushroom', 'flower', 'tallgrass', 'branch', 'pebble'];
+  const homes = ['home0', 'home1', 'home2'];
+  const furnOut = Object.keys(G.FURN).filter((id) => G.FURN[id].where !== 'in').map((id) => 'f_' + id);
+  const furnIn = Object.keys(G.FURN).filter((id) => G.FURN[id].where !== 'out').map((id) => 'f_' + id);
+  const itemIds = Object.keys(G.ITEMS).filter((id) => G.ITEMS[id].cat !== 'furn' && id[0] !== '@');
+  const icons = itemIds.map((id) => 'i_' + id).concat(['i_fish_any']);
+
+  /* 게임 화면 비율(3배)로 모아 본 캠프 장면 — 크기·색 어울림 확인용 */
+  function scene() {
+    const z = document.createElement('div'); z.className = 'zone grass';
+    const c = document.createElement('canvas'); c.width = 400; c.height = 220;
+    const x = c.getContext('2d');
+    x.fillStyle = '#6fb04a'; x.fillRect(0, 0, 400, 220);
+    x.fillStyle = '#ecd9a3'; x.fillRect(0, 170, 400, 50);
+    x.fillStyle = '#b89a66'; x.fillRect(288, 0, 112, 150);
+    const d = (n, px, py, f) => S.draw(x, n, px, py, f || 0);
+    const list = [];
+    const put = (n, px, py, f) => list.push([py, n, px, f]);
+    for (let i = 0; i < 3; i++) d('f_wood_deck', 104 + i * 16, 112);
+    d('f_stone_path', 120, 128); d('f_stone_path', 124, 146);
+    put('tree_pine', 20, 60); put('tree_pine', 44, 78); put('tree_broad', 74, 58); put('tree_broad', 262, 70); put('tree_pine', 240, 52);
+    put('home1', 128, 96); put('f_campfire', 150, 150, 1); put('f_log_seat', 128, 152); put('f_camp_chair', 172, 150); put('f_camp_table', 190, 132);
+    put('f_lantern_post', 84, 112); put('f_string_lights', 196, 100); put('f_hammock', 30, 120); put('f_workbench', 228, 112); put('f_firewood_rack', 212, 150);
+    put('f_fence', 20, 156); put('f_fence', 36, 156); put('f_fence', 52, 156); put('f_flowerbed', 100, 150); put('f_signpost', 76, 160); put('f_pet_house', 248, 150); put('f_chest', 232, 150);
+    put('f_drying_rack', 236, 190); put('bush_berry', 20, 100); put('bush', 276, 110); put('rock', 268, 140); put('ore', 250, 132); put('stump', 60, 100);
+    put('flower', 96, 70, 0); put('flower', 112, 62, 1); put('flower', 200, 60, 2); put('tallgrass', 180, 70); put('tallgrass', 164, 64, 1); put('mushroom', 56, 76); put('branch', 150, 66); put('pebble', 216, 74);
+    put('tree_palm', 40, 214); put('tree_palm_empty', 330, 214); put('driftwood', 100, 200); put('shell', 140, 206, 0); put('shell', 170, 196, 1); put('crate', 200, 206); put('pebble', 300, 204);
+    put('home0', 344, 216);
+    // 실내 맛보기
+    d('f_rug', 320, 110);
+    put('f_bed', 296, 60); put('f_sleeping_bag', 316, 58); put('f_fireplace', 336, 44); put('f_bookshelf', 368, 44); put('f_desk', 296, 100); put('f_stool', 304, 116); put('f_table_lamp', 376, 100);
+    put('f_plant_pot', 384, 130); put('f_pet_bed', 296, 140); put('f_chest', 368, 140); put('f_shelf', 300, 18); put('f_picture', 320, 18); put('f_shell_mobile', 340, 2 + 16);
+    list.sort((a, b) => a[0] - b[0]);
+    for (const it of list) { const s = S.get(it[1]); const ax = s && s.ax === 0 ? 0 : 0; d(it[1], it[2] + ax, it[0], it[3]); }
+    const k = 3 * mul;
+    c.style.width = 400 * k + 'px'; c.style.height = 220 * k + 'px'; c.style.imageRendering = 'pixelated';
+    z.appendChild(c); root.appendChild(z);
+  }
+  window.sheet = function (o) {
+    o = o || {}; only = o.only || null; mul = o.mul || 1; tile = !!o.tile;
+    root.textContent = '';
+    if (o.names) { zone(o.bg || 'grass', '선택', o.names, o.scale); return o.names.length; }
+    if (only === 'scene') { scene(); return 1; }
+    if (only === 'furnicons') { // core의 iconURL이 가구를 16×16으로 줄였을 때 모습
+      for (const cls of ['dark', 'floor']) {
+        const z = document.createElement('div'); z.className = 'zone ' + cls; const r = document.createElement('div'); r.className = 'row'; z.appendChild(r);
+        for (const id in G.FURN) { const d = document.createElement('div'); d.className = 'cell'; const im = new Image(); im.src = S.iconURL(id, 1); im.style.width = 16 * 4 * mul + 'px'; im.style.imageRendering = 'pixelated'; d.appendChild(im); const sp = document.createElement('span'); sp.textContent = id; d.appendChild(sp); r.appendChild(d); }
+        root.appendChild(z);
+      }
+      return 1;
+    }
+  if (!only || only === 'nature') zone('grass', '풀밭 — 자연물', natureGrass);
+  if (!only || only === 'nature') zone('sand', '모래밭 — 해변 자연물', beach);
+  if (!only || only === 'homes') zone('grass', '풀밭 — 집 외관', homes);
+  if (!only || only === 'out') zone('grass', '풀밭 — 야외 가구', furnOut);
+  if (only === 'out') zone('sand', '모래밭 — 야외 가구', furnOut);
+  if (!only || only === 'in') zone('floor', '실내 바닥 — 실내 가구', furnIn);
+  if (!only || only === 'icons') zone('floor', '아이템 아이콘', icons);
+  if (only === 'icons') { zone('dark', '아이템 아이콘(짙은 패널 위)', icons); zone('sand', '아이템 아이콘(밝은 바탕)', icons, 2); }
+    return Object.keys(S.map).length;
+  };
+  window.sheet();
+
+  /* ───── 자동 검증 ───── */
+  window.__verify = function () {
+    const need = new Set();
+    for (const k in G.NODES) { const n = G.NODES[k]; need.add(n.sprite); if (n.after) need.add(n.after); if (n.emptySprite) need.add(n.emptySprite); }
+    for (const id in G.FURN) need.add('f_' + id);
+    for (const id of itemIds) need.add('i_' + id);
+    need.add('i_fish_any');
+    for (const h of G.HOMES) need.add(h.sprite);
+    const missing = [...need].filter((n) => !S.has(n));
+    const problems = [];
+    const size = (n, w, h, frames) => { const s = S.get(n); if (!s) return; if (s.fw !== w || s.fh !== h) problems.push(n + ' 크기 ' + s.fw + '×' + s.fh + ' (기대 ' + w + '×' + h + ')'); if (frames && s.frames !== frames) problems.push(n + ' 프레임 ' + s.frames + ' (기대 ' + frames + ')'); };
+    for (const n of ['tree_pine', 'tree_broad', 'tree_palm', 'tree_palm_empty']) size(n, 32, 48, 1);
+    for (const n of ['stump', 'rock', 'ore', 'bush', 'bush_berry', 'mushroom', 'branch', 'pebble', 'driftwood', 'crate']) size(n, 16, 16, 1);
+    size('flower', 16, 16, 3); size('tallgrass', 16, 16, 2); size('shell', 16, 16, 2);
+    size('home0', 48, 40, 1); size('home1', 64, 56, 1); size('home2', 80, 72, 1);
+    for (const n of [...need]) {
+      const s = S.get(n); if (!s) continue;
+      const bc = !/^[fi]_/.test(n);
+      const ax = bc ? Math.floor(s.fw / 2) : 0, ay = n.startsWith('i_') ? 0 : s.fh;
+      if (s.ax !== ax || s.ay !== ay) problems.push(n + ' 앵커 (' + s.ax + ',' + s.ay + ') 기대 (' + ax + ',' + ay + ')');
+      if (s.canvas.width !== s.fw * s.frames) problems.push(n + ' 캔버스 폭이 프레임의 배수가 아님');
+    }
+    for (const id in G.FURN) {
+      const d = G.FURN[id], s = S.get('f_' + id); if (!s) continue;
+      if (s.fw !== d.w * 16) problems.push('f_' + id + ' 폭 ' + s.fw + ' (기대 ' + d.w * 16 + ')');
+      if (s.frames !== (d.frames || 1)) problems.push('f_' + id + ' 프레임 ' + s.frames + ' (기대 ' + (d.frames || 1) + ')');
+      if (d.kind === 'floor' || d.kind === 'wall') { if (s.fh !== d.h * 16) problems.push('f_' + id + ' 높이 ' + s.fh + ' (기대 정확히 ' + d.h * 16 + ')'); }
+      else if (s.fh < d.h * 16 || s.fh > d.h * 16 + 24) problems.push('f_' + id + ' 높이 ' + s.fh + ' (허용 ' + d.h * 16 + '~' + (d.h * 16 + 24) + ')');
+    }
+    for (const n of icons) { const s = S.get(n); if (s && (s.fw !== 16 || s.fh !== 16 || s.frames !== 1)) problems.push(n + ' 아이콘 크기 ' + s.fw + '×' + s.fh + '×' + s.frames); }
+    // 빈 프레임·팔레트 밖 색 검사
+    const pal = new Set(Object.values(G.PAL).map((c) => c.toLowerCase()));
+    for (const n of Object.keys(S.map)) {
+      const s = S.map[n];
+      const tc = document.createElement('canvas'); tc.width = s.canvas.width; tc.height = s.canvas.height;
+      const tx = tc.getContext('2d', { willReadFrequently: true }); tx.drawImage(s.canvas, 0, 0);
+      const im = tx.getImageData(0, 0, tc.width, tc.height).data;
+      const bad = new Set(); const cnt = new Array(s.frames).fill(0);
+      for (let i = 0; i < im.length; i += 4) {
+        if (!im[i + 3]) continue;
+        cnt[Math.floor(((i / 4) % s.canvas.width) / s.fw)]++;
+        if (im[i + 3] < 255) continue; // 그림자(rgba)
+        const hex = '#' + [im[i], im[i + 1], im[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+        if (!pal.has(hex)) bad.add(hex);
+      }
+      if (bad.size) problems.push(n + ' 팔레트 밖 색: ' + [...bad].join(','));
+      cnt.forEach((c, f) => { if (c < 8) problems.push(n + ' 프레임 ' + f + ' 거의 비어 있음'); });
+    }
+    const extra = Object.keys(S.map).filter((n) => !need.has(n));
+    const res = { registered: Object.keys(S.map).length, needed: need.size, missing, problems, extra };
+    console.log('[검증] 등록 ' + res.registered + ' / 필요 ' + res.needed + ' / 누락 ' + missing.length + ' / 문제 ' + problems.length);
+    if (missing.length) console.error('[검증] 누락: ' + missing.join(', '));
+    for (const p of problems) console.error('[검증] ' + p);
+    return res;
+  };
+  window.__verifyResult = window.__verify();
+})();
+</script>
+</body>
+</html>

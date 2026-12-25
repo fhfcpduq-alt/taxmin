@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>모닥불 섬 — 사운드 검수</title>
+<style>
+  body { background: #16352e; color: #f3e2bd; font: 12px/1.4 monospace; margin: 8px; }
+  canvas { display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<div id="log">사운드 검수 페이지 — tools/audio_test.mjs 가 구동해요.</div>
+<canvas id="sheet" width="10" height="10"></canvas>
+<script>
+/* 실패 상황 흉내: ?mode=suspended(제스처 전처럼 영영 멈춘 컨텍스트) | none(미지원 브라우저) | throw(생성 실패) */
+(function () {
+  const mode = new URLSearchParams(location.search).get('mode');
+  if (mode === 'suspended') {
+    const Real = window.AudioContext;
+    window.AudioContext = class extends Real {
+      constructor(o) { super(o); super.suspend(); }
+      resume() { return Promise.reject(new DOMException('제스처 필요', 'NotAllowedError')); }
+    };
+  } else if (mode === 'none') {
+    window.AudioContext = undefined; window.webkitAudioContext = undefined;
+  } else if (mode === 'throw') {
+    window.AudioContext = function () { throw new Error('오디오 장치 없음'); };
+  }
+})();
+</script>
+<script src="../js/core.js"></script>
+<script src="../js/audio.js"></script>
+<script>
+/* 검수 도우미: audio.js의 합성 코드를 OfflineAudioContext로 렌더링해 수치·스펙트로그램·WAV를 만든다 */
+(function () {
+  'use strict';
+  const A = G.audio;
+  const T = (window.T = {});
+  const pub = (s) => { const o = Object.assign({}, s); delete o.mono; return o; };
+
+  T.SCENES = {
+    dayBeach: { night: 0, rain: false, fire: 0, water: 1, indoors: false },
+    dayInland: { night: 0, rain: false, fire: 0, water: 0.12, indoors: false },
+    nightFire: { night: 1, rain: false, fire: 1, water: 0.12, indoors: false },
+    nightBeach: { night: 1, rain: false, fire: 0, water: 1, indoors: false },
+    rain: { night: 0.2, rain: true, fire: 0, water: 0.3, indoors: false },
+    rainIndoors: { night: 0.2, rain: true, fire: 0, water: 0, indoors: true },
+    indoorsFire: { night: 1, rain: false, fire: 0.8, water: 0, indoors: true },
+    indoorsQuiet: { night: 0, rain: false, fire: 0, water: 0, indoors: true },
+    indoorsBeach: { night: 0, rain: false, fire: 0, water: 1, indoors: true },
+    title: { night: 0, rain: false, fire: 0, water: 0.7, indoors: false, title: true },
+  };
+
+  /* 효과음 하나씩 */
+  T.sfxAll = async function (sfxVol) {
+    const out = {};
+    for (const name of A._names) {
+      try { out[name] = pub(await A._debugRender(2.2, null, [{ name, t: 0.05 }], { sfx: sfxVol, music: 0 })); }
+      catch (e) { out[name] = { error: String(e && e.message || e) }; }
+    }
+    return out;
+  };
+  /* 난수(잡음 위치·음높이 흔들림)에 따라 피크가 얼마나 달라지는가 */
+  T.sfxSpread = async function () {
+    const out = {};
+    for (const name of A._names) {
+      let lo = 9, hi = 0;
+      for (let seed = 1; seed <= 8; seed++) {
+        const r = await A._debugRender(1.6, null, [{ name, t: 0.05 }], { sfx: 1, music: 0, seed: seed * 7919 });
+        lo = Math.min(lo, r.peak); hi = Math.max(hi, r.peak);
+      }
+      out[name] = [lo, hi];
+    }
+    return out;
+  };
+  /* 모르는 이름·이상한 인자 */
+  T.unknown = async function () {
+    const r = await A._debugRender(0.5, null, ['nope', '', null, 42, { name: 'toString' }, { name: '__proto__' }, { name: 'constructor' }], { sfx: 1 });
+    return pub(r);
+  };
+  /* 같은 소리 연타 제한 */
+  T.rate = async function () {
+    const one = await A._debugRender(0.6, null, [{ name: 'chop', t: 0.05 }], { sfx: 0.8 });
+    const same = await A._debugRender(0.6, null, [{ name: 'chop', t: 0.05 }, { name: 'chop', t: 0.05 }, { name: 'chop', t: 0.05 }, { name: 'chop', t: 0.06 }], { sfx: 0.8 });
+    const spaced = await A._debugRender(0.6, null, [{ name: 'chop', t: 0.05 }, { name: 'chop', t: 0.07 }, { name: 'chop', t: 0.12 }], { sfx: 0.8 });
+    const flood = await A._debugRender(0.6, null, A._names.map((name) => ({ name, t: 0.05 })), { sfx: 1 });
+    return { one: pub(one), same: pub(same), spaced: pub(spaced), flood: pub(flood) };
+  };
+  /* 환경음 장면 */
+  T.scenes = async function (seconds) {
+    const out = {};
+    for (const k in T.SCENES) out[k] = pub(await A._debugRender(seconds || 20, T.SCENES[k], [], { sfx: 0.8, music: 0 }));
+    out.silent = pub(await A._debugRender(3, null, [], { sfx: 0.8, music: 0 }));
+    return out;
+  };
+  /* 밤 풀벌레(4350Hz 줄)와 낮 새소리(3~5kHz 스윕)가 제때에만 나오는가 */
+  function tone4350(mono, sr) { // 괴르첼: 4350Hz 성분의 크기
+    const w = (2 * Math.PI * 4350) / sr, c = 2 * Math.cos(w);
+    let s1 = 0, s2 = 0;
+    for (let i = 0; i < mono.length; i++) { const s0 = mono[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+    return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2)) / (mono.length / 2);
+  }
+  T.dayNight = async function () {
+    const out = {};
+    for (const [k, night] of [['day', 0], ['dusk', 0.6], ['night', 1]]) {
+      const r = await A._debugRender(16, { night, rain: false, fire: 0, water: 0.12, indoors: false }, [], { sfx: 0.8, samples: true });
+      out[k] = { rms: r.rms, high: r.high, peak: r.peak, cricket: Math.round(tone4350(r.mono, r.sr) * 1e6) / 1e6 };
+    }
+    return out;
+  };
+  /* 장면 전환이 부드러운가: 비 오는 바깥 → 3초에 실내로. 구간별 고역(>2kHz 근사: 1차 차분) RMS를 본다 */
+  T.fade = async function () {
+    const win = (m, sr, a, b) => { let s = 0, n = 0; for (let i = Math.floor(a * sr) + 1; i < Math.floor(b * sr); i++) { const d = m[i] - m[i - 1]; s += d * d; n++; } return Math.sqrt(s / n); };
+    const r = await A._debugRender(8, T.SCENES.rain, [], { sfx: 0.8, samples: true, timeline: [{ t: 3, scene: T.SCENES.rainIndoors }] });
+    const ref = await A._debugRender(8, T.SCENES.rainIndoors, [], { sfx: 0.8, samples: true });
+    const q = (v) => Math.round(v * 1e5) / 1e5;
+    return {
+      before: q(win(r.mono, r.sr, 2.4, 3)), just: q(win(r.mono, r.sr, 3.02, 3.12)), mid: q(win(r.mono, r.sr, 3.4, 3.6)),
+      after: q(win(r.mono, r.sr, 5.5, 7.5)), target: q(win(ref.mono, ref.sr, 5.5, 7.5)), peak: r.peak,
+    };
+  };
+  /* 뜯는 음(카플러스-스트롱) 조율: 여러 주기에 걸친 자기상관으로 실제 음높이를 재서 평균율과 비교(센트) */
+  T.tuning = function () {
+    const out = [];
+    for (const sr of [44100, 48000]) for (const midi of [40, 43, 48, 52, 55, 62, 67, 71, 76, 79, 81]) {
+      const pd = A._pluck(midi, sr), d = pd.data;
+      const want = 440 * Math.pow(2, (midi - 69) / 12);
+      const p0 = sr / (want / pd.rate); // 버퍼 안에서 기대하는 주기(샘플)
+      const K = Math.max(4, Math.round(1500 / p0)), a = Math.floor(sr * 0.03), n = Math.floor(sr * 0.2);
+      let best = -Infinity, bp = 0;
+      for (let P = p0 * 0.97; P <= p0 * 1.03; P += p0 * 0.00005) {
+        const L = P * K, fl = Math.floor(L), fr = L - fl;
+        let s = 0;
+        for (let i = 0; i < n; i++) s += d[a + i] * (d[a + i + fl] * (1 - fr) + d[a + i + fl + 1] * fr);
+        if (s > best) { best = s; bp = P; }
+      }
+      let pk = 0;
+      for (let i = 0; i < d.length; i++) pk = Math.max(pk, Math.abs(d[i]));
+      out.push({ sr, midi, cents: Math.round(1200 * Math.log2(p0 / bp) * 10) / 10, peak: Math.round(pk * 100) / 100 });
+    }
+    return out;
+  };
+  /* 음악 */
+  T.music = async function () {
+    const out = {};
+    out.day06 = pub(await A._debugRender(20, null, [], { sfx: 0, music: 0.6 }));
+    out.day10 = pub(await A._debugRender(20, null, [], { sfx: 0, music: 1 }));
+    out.night06 = pub(await A._debugRender(20, { night: 1 }, [], { sfx: 0, music: 0.6 }));
+    out.night10 = pub(await A._debugRender(20, { night: 1 }, [], { sfx: 0, music: 1 }));
+    out.long10 = pub(await A._debugRender(90, null, [], { sfx: 0, music: 1, seed: 99 }));
+    out.off = pub(await A._debugRender(8, null, [], { sfx: 0, music: 0 }));
+    return out;
+  };
+  /* 전체 믹스(최악 조건): 음악 + 환경음 전부 + 효과음 연타 */
+  T.mix = async function () {
+    const list = [];
+    for (let t = 0.5, i = 0; t < 19; t += 0.06, i++) list.push({ name: A._names[i % A._names.length], t });
+    const worst = pub(await A._debugRender(20, { night: 0.5, rain: true, fire: 1, water: 1, indoors: false }, list, { sfx: 1, music: 1 }));
+    const loud = [];
+    for (let t = 0.5; t < 9; t += 0.13) { loud.push({ name: 'rockbreak', t }); loud.push({ name: 'treefall', t: t + 0.01 }); loud.push({ name: 'quest', t: t + 0.02 }); loud.push({ name: 'build', t: t + 0.03 }); loud.push({ name: 'meow', t: t + 0.04 }); }
+    const stack = pub(await A._debugRender(10, { night: 1, rain: true, fire: 1, water: 1, indoors: true }, loud, { sfx: 1, music: 1 }));
+    const typical = pub(await A._debugRender(20, T.SCENES.nightFire, [{ name: 'chop', t: 2 }, { name: 'chop', t: 2.6 }, { name: 'treefall', t: 3.2 }, { name: 'pickup', t: 5 }, { name: 'bark', t: 7 }, { name: 'quest', t: 9 }, { name: 'step', t: 11 }, { name: 'step', t: 11.3 }], { sfx: 0.8, music: 0.6 }));
+    return { worst, stack, typical };
+  };
+  /* 44.1k 말고 48k에서도 같은 결과가 나오는지 */
+  T.rate48 = async function () {
+    const a = pub(await A._debugRender(10, T.SCENES.nightFire, [{ name: 'quest', t: 1 }], { sfx: 0.8, music: 0.6, sampleRate: 48000 }));
+    const b = pub(await A._debugRender(10, T.SCENES.nightFire, [{ name: 'quest', t: 1 }], { sfx: 0.8, music: 0.6, sampleRate: 44100 }));
+    return { k48: a, k44: b };
+  };
+
+  /* 실시간 경로: 컨텍스트가 suspended든 running이든 예외 없이 돌아야 한다 */
+  T.live = async function (ms) {
+    const errs = [];
+    const tryIt = (label, fn) => { try { fn(); } catch (e) { errs.push(label + ': ' + (e && e.message || e)); } };
+    tryIt('pre-update', () => A.update(0.016));
+    tryIt('pre-scene', () => A.setScene({ night: 0, rain: false, fire: 0, water: 0.7, indoors: false, title: true }));
+    tryIt('pre-vol', () => A.setVolume(0.8, 0.6));
+    tryIt('pre-sfx', () => G.sfx('chop'));
+    tryIt('init', () => { A.init(); A.init(); });
+    tryIt('unlock', () => { A.unlock(); A.unlock(); A.unlock(); });
+    const before = A._state();
+    let tap = null, peak = 0;
+    tryIt('tap', () => { tap = A._tap(); });
+    const data = tap ? new Float32Array(tap.fftSize) : null;
+    const t0 = performance.now();
+    let frames = 0, i = 0;
+    await new Promise((res) => {
+      const tick = () => {
+        frames++;
+        tryIt('update', () => A.update(0.016));
+        if (frames % 15 === 0) tryIt('scene', () => A.setScene({ night: (frames % 300) / 300, rain: frames % 240 < 60, fire: 0.6, water: 0.5, indoors: frames % 400 > 300, title: false }));
+        if (frames % 6 === 0) tryIt('sfx', () => { G.sfx(A._names[i++ % A._names.length]); G.sfx('nope'); G.sfx(); G.bus.emit('sfx', null); G.bus.emit('sfx', {}); });
+        if (frames % 40 === 0) tryIt('vol', () => A.setVolume(frames % 80 ? 1 : 0.5, frames % 120 ? 1 : 0));
+        if (tap && frames > 12) { tap.getFloatTimeDomainData(data); for (let k = 0; k < data.length; k++) { const v = Math.abs(data[k]); if (v > peak) peak = v; } }
+        if (performance.now() - t0 < (ms || 2500)) setTimeout(tick, 16); else res();
+      };
+      tick();
+    });
+    tryIt('bad-args', () => { A.setVolume(); A.setVolume(NaN, 'x'); A.setVolume(-5, 99); A.setScene(); A.setScene(null); A.setScene({}); A.setScene({ night: NaN, fire: 'a', water: -3 }); A.update(); A.update(NaN); });
+    tryIt('hide', () => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); G.sfx('chop'); A.update(0.016); A.unlock(); });
+    await new Promise((r) => setTimeout(r, 350));
+    const hiddenState = A._state().state;
+    tryIt('show', () => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); A.update(0.016); });
+    await new Promise((r) => setTimeout(r, 300));
+    return { errs, before, after: A._state(), hiddenState, frames, livePeak: Math.round(peak * 1e4) / 1e4 };
+  };
+
+  /* ── 스펙트로그램 접촉 시트 ── */
+  function fft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = (-2 * Math.PI) / len, wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0;
+        for (let k = 0; k < len / 2; k++) {
+          const a = i + k, b = a + len / 2;
+          const xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+          re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+        }
+      }
+    }
+  }
+  function drawSpectro(ctx, x0, y0, w, h, mono, sr, maxHz, label) {
+    const N = 1024, bins = Math.floor((maxHz / sr) * N);
+    const hop = Math.max(1, Math.floor((mono.length - N) / w));
+    const img = ctx.createImageData(w, h);
+    const win = new Float32Array(N);
+    for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1));
+    const re = new Float32Array(N), im = new Float32Array(N);
+    for (let x = 0; x < w; x++) {
+      const s = x * hop;
+      for (let i = 0; i < N; i++) { re[i] = (mono[s + i] || 0) * win[i]; im[i] = 0; }
+      fft(re, im);
+      for (let y = 0; y < h; y++) {
+        const b = Math.floor(((h - 1 - y) / h) * bins);
+        const mag = Math.hypot(re[b], im[b]) / (N / 4);
+        const db = 20 * Math.log10(mag + 1e-7);
+        const v = Math.max(0, Math.min(1, (db + 78) / 66));
+        const o = (y * w + x) * 4;
+        img.data[o] = 255 * Math.min(1, v * 1.6); img.data[o + 1] = 255 * Math.max(0, v * 1.5 - 0.35); img.data[o + 2] = 60 + 110 * (1 - v) * v * 4; img.data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, x0, y0);
+    ctx.fillStyle = '#fff6e6'; ctx.font = '11px monospace'; ctx.fillText(label, x0 + 3, y0 + 11);
+  }
+  /* items: [{label, seconds, scene, sfx, opts, maxHz}] → #sheet 캔버스에 격자로 그림 */
+  T.sheet = async function (items, cols, w, h) {
+    cols = cols || 6; w = w || 200; h = h || 110;
+    const c = document.getElementById('sheet');
+    const rows = Math.ceil(items.length / cols);
+    c.width = cols * (w + 4); c.height = rows * (h + 4);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#101820'; ctx.fillRect(0, 0, c.width, c.height);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const r = await A._debugRender(it.seconds, it.scene || null, it.sfx || [], Object.assign({ samples: true }, it.opts || {}));
+      drawSpectro(ctx, (i % cols) * (w + 4), Math.floor(i / cols) * (h + 4), w, h, r.mono, r.sr, it.maxHz || 8000, it.label);
+    }
+    document.getElementById('log').style.display = 'none';
+    return { w: c.width, h: c.height };
+  };
+
+  /* 16비트 모노 WAV(base64) — 사람이 직접 들어 볼 수 있게 */
+  T.wav = async function (seconds, scene, sfx, opts) {
+    const r = await A._debugRender(seconds, scene || null, sfx || [], Object.assign({ samples: true }, opts || {}));
+    const n = r.mono.length, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, r.sr, true); v.setUint32(28, r.sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, r.mono[i])) * 32767, true);
+    const u = new Uint8Array(b);
+    let s = '';
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+})();
+</script>
+</body>
+</html>

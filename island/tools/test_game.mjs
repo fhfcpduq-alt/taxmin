@@ -1,0 +1,765 @@
+// 게임플레이 섹터 자동 검수
+// 사용: node tools/test_game.mjs [--stub] [--only 이름일부] [--long]
+//   --stub : 실제 index.html 대신 tools/game_stub.html(간이 월드)로 검사
+//   --long : 연속 플레이 시뮬레이션을 실시간 30초로(기본은 실시간 30초 + 가속 3분)
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+const stub = args.includes('--stub');
+const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+const pageFile = stub ? 'tools/game_stub.html' : 'index.html';
+const query = stub && args.includes('--noui') ? '?noui' : '';
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+const page = await ctx.newPage();
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message + ' ' + (e.stack || '').split('\n').slice(0, 3).join(' | ')));
+await page.goto(pathToFileURL(path.join(root, pageFile)).href + query);
+await page.waitForTimeout(500);
+
+const results = [];
+let group = '';
+function check(name, ok, detail) {
+  results.push({ group, name, ok: !!ok, detail });
+  console.log((ok ? '  ok   ' : '  FAIL ') + name + (detail !== undefined ? '  → ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''));
+}
+const ev = (fn, arg) => page.evaluate(fn, arg);
+async function waitFor(fn, timeout = 6000, arg) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    if (await page.evaluate(fn, arg)) return true;
+    await page.waitForTimeout(60);
+  }
+  return false;
+}
+
+/* 페이지 안 도우미 */
+async function install() {
+  await ev(() => {
+    const TILE = 16;
+    const D = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+    const dbg = () => G.debug.game;
+    const T = (window.T = {
+      ev: [], toasts: [], hints: [], confirms: [],
+      standable(tx, ty) {
+        if (G.world.isWater(tx, ty)) return false;
+        if (G.world.nodeAt(tx, ty) || G.world.placedAt(tx, ty)) return false;
+        return !G.world.blocked(tx * TILE + 8, ty * TILE + 12 - 5, 5);
+      },
+      /** type 노드 옆에 서서 바라본다 */
+      near(type, pick) {
+        const p = G.state.player;
+        const list = G.world.nodes.filter((n) => n.type === type && !n.empty)
+          .sort((a, b) => Math.hypot(a.tx * 16 - p.x, a.ty * 16 - p.y) - Math.hypot(b.tx * 16 - p.x, b.ty * 16 - p.y));
+        for (const n of list) {
+          for (const [dir, back] of [['right', 'left'], ['left', 'right'], ['up', 'down'], ['down', 'up']]) {
+            const sx = n.tx + D[back][0], sy = n.ty + D[back][1];
+            if (!T.standable(sx, sy)) continue;
+            // 주변에 다른 노드가 끼어들지 않는 자리만
+            dbg().tp(sx, sy); dbg().face(dir);
+            const t = dbg().target();
+            if (t && t.kind === 'node' && t.type === type) return { tx: n.tx, ty: n.ty, dir, hp: n.hp };
+          }
+        }
+        return null;
+      },
+      /** kind('sea'|'pond') 물가에 서서 물을 바라본다 */
+      shore(kind) {
+        const m = G.world.map, p = G.state.player;
+        let best = null, bd = 1e9;
+        for (let ty = 1; ty < m.h - 1; ty++) for (let tx = 1; tx < m.w - 1; tx++) {
+          if (!T.standable(tx, ty)) continue;
+          for (const dir in D) {
+            const wx = tx + D[dir][0], wy = ty + D[dir][1];
+            if (G.world.waterKind(wx, wy) !== kind) continue;
+            const d = Math.hypot(tx * 16 - p.x, ty * 16 - p.y);
+            if (d < bd) { bd = d; best = { tx, ty, dir }; }
+          }
+        }
+        if (!best) return null;
+        dbg().tp(best.tx, best.ty); dbg().face(best.dir);
+        return best;
+      },
+      /** 주변이 트인 풀밭 칸(가로 n칸이 연속으로 비어 있는 곳) */
+      open(n) {
+        const m = G.world.map, p = G.state.player, door = G.world.homeDoor();
+        let best = null, bd = 1e9;
+        for (let ty = 2; ty < m.h - 2; ty++) for (let tx = 2; tx < m.w - n - 1; tx++) {
+          let ok = true;
+          if (Math.abs(ty - door.ty) <= 2 && door.tx >= tx - 2 && door.tx <= tx + n + 1) continue; // 문 앞은 가구를 못 놓는다
+          for (let i = -1; i <= n && ok; i++) for (let j = -1; j <= 1 && ok; j++) if (!T.standable(tx + i, ty + j)) ok = false;
+          if (!ok) continue;
+          const d = Math.hypot(tx * 16 - p.x, ty * 16 - p.y);
+          if (d > 60 && d < bd) { bd = d; best = { tx, ty }; }
+        }
+        return best;
+      },
+      press(a) { G.input.press(a); },
+      release(a) { G.input.release(a); },
+      tap(a) { G.input.press(a); dbg().step(1 / 60); G.input.release(a); },
+      hint() { const t = dbg().target(); return t ? t.text : null; },
+      snap() {
+        const s = G.state;
+        return { inv: Object.assign({}, s.inv), stats: Object.assign({}, s.stats), day: s.time.day, min: s.time.minutes, energy: s.player.energy, hunger: s.player.hunger, map: s.player.map, aff: s.pet.affection, petted: s.pet.pettedToday, fishdex: JSON.parse(JSON.stringify(s.fishdex)) };
+      },
+    });
+    G.bus.on('fish:caught', (e) => T.ev.push(e));
+    G.bus.on('toast', (e) => T.toasts.push(e.text));
+    G.bus.on('hint', (e) => T.hints.push(e ? e.text : null));
+    G.bus.on('ui:confirm', (e) => T.confirms.push(e));
+  });
+}
+await install();
+
+/* 새 게임으로 초기화. 실제 UI가 있어도 확인창·페이드를 기다리지 않도록 테스트 동안은 바로 진행시킨다 */
+async function fresh(opts) {
+  await ev((o) => {
+    try { localStorage.clear(); } catch (e) { /* 무시 */ }
+    G.debug.start(Object.assign({ petKind: 'dog' }, o || {}));
+    T.ev.length = 0; T.toasts.length = 0; T.hints.length = 0; T.confirms.length = 0;
+    G.input.clear();
+  }, opts);
+  await page.waitForTimeout(120);
+}
+/* ui:confirm 이 뜨면 '예'를 고른 것으로 처리 */
+async function answerYes() {
+  const had = await ev(() => {
+    const c = T.confirms.shift();
+    if (!c) return false;
+    // 실제 UI가 띄운 대화상자가 있으면 진짜 '예' 버튼을 누른다
+    const btn = document.querySelector('.cf-yes');
+    if (btn && btn.offsetParent !== null) { if (typeof btn._act === 'function') btn._act(); else btn.click(); return 'button'; }
+    if (G.debug.ui && G.debug.ui.close) G.debug.ui.close();
+    c.onYes();
+    return true;
+  });
+  return had;
+}
+async function settle() {
+  // 전환 연출(cut)·패널이 끝나 play로 돌아올 때까지
+  const ok = await waitFor(() => G.mode === 'play', 9000);
+  if (!ok) {
+    await ev(() => { if (G.mode !== 'play') { G.input.press('cancel'); } });
+    await page.waitForTimeout(200);
+    await ev(() => { G.input.release('cancel'); if (G.mode === 'panel') G.setMode('play'); });
+  }
+  return ok;
+}
+const run = async (name, fn) => {
+  if (only && !name.includes(only)) return;
+  group = name;
+  console.log('\n■ ' + name);
+  try { await fn(); } catch (e) { check('예외 없이 끝남', false, String(e && e.message || e).slice(0, 300)); }
+};
+
+const hasWorld = await ev(() => !!(G.world && G.world.nodes && G.world.blocked));
+console.log('page:', pageFile, '| world:', hasWorld, '| ui:', await ev(() => !!G.ui), '| sprites_chars:', await ev(() => G.sprites.has('p0_down')));
+if (!hasWorld) { console.log('G.world 가 없어 검사를 진행할 수 없어요 (--stub 로 실행해 보세요)'); await browser.close(); process.exit(2); }
+
+/* ───────── 1. 이동 ───────── */
+await run('이동', async () => {
+  await fresh();
+  const spot = await ev(() => { const o = T.open(4); if (o) G.debug.game.tp(o.tx, o.ty); return o; });
+  check('트인 자리 찾음', !!spot, spot);
+  const a = await ev(() => ({ x: G.state.player.x, y: G.state.player.y }));
+  await page.keyboard.down('KeyD'); await page.waitForTimeout(500); await page.keyboard.up('KeyD');
+  const b = await ev(() => ({ x: G.state.player.x, y: G.state.player.y, dir: G.state.player.dir }));
+  check('오른쪽 키로 x 증가(약 31px)', b.x - a.x > 18 && b.x - a.x < 45, +(b.x - a.x).toFixed(1));
+  check('방향 = right', b.dir === 'right', b.dir);
+  await page.keyboard.down('KeyW'); await page.waitForTimeout(300); await page.keyboard.up('KeyW');
+  const c = await ev(() => ({ y: G.state.player.y, dir: G.state.player.dir, moving: G.debug.game.info().player.moving }));
+  check('위쪽 키로 y 감소', c.y < b.y - 8, +(c.y - b.y).toFixed(1));
+  await page.waitForTimeout(100);
+  check('키를 떼면 멈춤', !(await ev(() => G.debug.game.info().player.moving)));
+
+  // 물에 막힘
+  const sh = await ev(() => T.shore('sea'));
+  check('바닷가 찾음', !!sh, sh);
+  const key = { left: 'KeyA', right: 'KeyD', up: 'KeyW', down: 'KeyS' }[sh.dir];
+  await page.keyboard.down(key); await page.waitForTimeout(900); await page.keyboard.up(key);
+  const w = await ev(() => { const p = G.state.player; return { water: G.world.isWater(Math.floor(p.x / 16), Math.floor((p.y - 5) / 16)), x: p.x, y: p.y }; });
+  check('물속으로 못 들어감', !w.water, w);
+
+  // 나무에 막힘
+  const tr = await ev(() => T.near('tree_pine') || T.near('tree_broad'));
+  check('나무 옆 자리 찾음', !!tr, tr);
+  const key2 = { left: 'KeyA', right: 'KeyD', up: 'KeyW', down: 'KeyS' }[tr.dir];
+  await page.keyboard.down(key2); await page.waitForTimeout(700); await page.keyboard.up(key2);
+  const t2 = await ev((t) => { const p = G.state.player; return { tx: Math.floor(p.x / 16), ty: Math.floor((p.y - 5) / 16), nx: t.tx, ny: t.ty }; }, tr);
+  check('나무 칸으로 못 들어감', !(t2.tx === t2.nx && t2.ty === t2.ny), t2);
+});
+
+/* ───────── 2. 채집 ───────── */
+await run('채집·벌목·채광', async () => {
+  await fresh();
+  const s0 = await ev(() => T.snap());
+  const br = await ev(() => T.near('branch'));
+  check('나뭇가지 옆에 섬', !!br, br);
+  check('힌트 = 나뭇가지 줍기', (await ev(() => T.hint())) === '나뭇가지 줍기', await ev(() => T.hint()));
+  await ev(() => { T.tap('act'); G.debug.game.step(0.5); });
+  const s1 = await ev(() => T.snap());
+  check('나뭇가지 +1', (s1.inv.branch | 0) === (s0.inv.branch | 0) + 1, [s0.inv.branch, s1.inv.branch]);
+  check('stats.forage = 1', s1.stats.forage === 1, s1.stats.forage);
+  check('그 자리 노드 사라짐', await ev((n) => !G.world.nodeAt(n.tx, n.ty), br));
+
+  const bb = await ev(() => T.near('bush_berry'));
+  if (bb) {
+    check('힌트 = 산딸기 따기', (await ev(() => T.hint())) === '산딸기 따기');
+    await ev(() => { T.tap('act'); G.debug.game.step(0.5); });
+    const s = await ev(() => T.snap());
+    check('산딸기 +2~3', s.inv.berry - s0.inv.berry >= 2 && s.inv.berry - s0.inv.berry <= 3, s.inv.berry - s0.inv.berry);
+    check('딴 덤불은 빈 상태로 남고 다시 못 땀', await ev((n) => { const x = G.world.nodeAt(n.tx, n.ty); return !!x && x.empty === true && T.hint() !== '산딸기 따기'; }, bb));
+  } else check('산딸기 덤불 있음', false);
+
+  // 나무 베기 (도끼는 처음부터 있음)
+  const tr = await ev(() => T.near('tree_pine'));
+  check('소나무 옆에 섬', !!tr, tr);
+  check('힌트 = 나무 베기', (await ev(() => T.hint())) === '나무 베기');
+  const e0 = (await ev(() => T.snap())).energy;
+  await ev(() => { T.press('act'); G.debug.game.step(3.2); T.release('act'); G.debug.game.step(0.3); });
+  const s2 = await ev(() => T.snap());
+  check('나무 +2~3', (s2.inv.wood | 0) >= 2 && (s2.inv.wood | 0) <= 3, s2.inv.wood);
+  check('stats.chop = 1', s2.stats.chop === 1, s2.stats.chop);
+  check('기력 4.8 소모(4타×1.2)', Math.abs(e0 - s2.energy - 4.8) < 0.3, +(e0 - s2.energy).toFixed(2));
+  check('나무 노드 제거됨(누른 채로 옆 나무를 더 베지 않음)', await ev((n) => { const x = G.world.nodeAt(n.tx, n.ty); return !x || x.empty; }, tr));
+
+  // 곡괭이 없이 바위
+  const rk = await ev(() => T.near('rock'));
+  check('바위 옆에 섬', !!rk, rk);
+  check('힌트 = 곡괭이가 필요해요', (await ev(() => T.hint())) === '곡괭이가 필요해요', await ev(() => T.hint()));
+  await ev(() => { T.toasts.length = 0; T.tap('act'); G.debug.game.step(0.6); });
+  const s3 = await ev(() => T.snap());
+  check('돌 안 늘어남 + 안내 토스트', (s3.inv.stone | 0) === (s2.inv.stone | 0) && (await ev(() => T.toasts.includes('곡괭이가 필요해요'))), await ev(() => T.toasts));
+  check('바위 hp 그대로', await ev((n) => G.world.nodeAt(n.tx, n.ty).hp === n.hp, rk));
+  // 곡괭이가 생기면 깬다
+  await ev(() => { G.inv.add('pickaxe', 1, true); });
+  check('곡괭이 있으면 힌트 = 바위 깨기', (await ev(() => T.hint())) === '바위 깨기');
+  await ev(() => { T.press('act'); G.debug.game.step(3); T.release('act'); G.debug.game.step(0.2); });
+  const s4 = await ev(() => T.snap());
+  check('돌 +2~3, stats.mine = 1', (s4.inv.stone | 0) - (s3.inv.stone | 0) >= 2 && s4.stats.mine === 1, [(s4.inv.stone | 0) - (s3.inv.stone | 0), s4.stats.mine]);
+});
+
+/* ───────── 3. 낚시 ───────── */
+await run('낚시', async () => {
+  await fresh();
+  const sh = await ev(() => T.shore('sea'));
+  check('낚싯대 없으면 물가 힌트 없음', (await ev(() => T.hint())) === null, await ev(() => T.hint()));
+  await ev(() => G.inv.add('rod', 1, true));
+  check('낚싯대 있으면 힌트 = 낚시하기', (await ev(() => T.hint())) === '낚시하기', await ev(() => T.hint()));
+  await ev(() => { T.tap('act'); });
+  check('mode = fishing', (await ev(() => G.mode)) === 'fishing');
+  await ev(() => G.debug.game.step(0.6));
+  check('던진 뒤 기다림 단계', (await ev(() => G.debug.game.info().fishing.phase)) === 'wait');
+  const w = await ev(() => G.debug.game.info().fishing.wait);
+  check('기다림 2~6초', w >= 1.3 && w <= 6, +w.toFixed(2));
+  const t0 = await ev(() => G.state.time.minutes);
+  // 실제로 입질이 올 때까지 기다린다
+  await ev(() => { const g = G.debug.game; for (let i = 0; i < 420 && g.info().fishing.phase === 'wait'; i++) g.step(1 / 60); });
+  check('기다리면 입질이 옴', (await ev(() => G.debug.game.info().fishing.phase)) === 'bite');
+  check('낚시 중에도 시간이 흐름', (await ev(() => G.state.time.minutes)) > t0);
+  // 입질을 놓치면 벌칙 없이 다시 기다림
+  await ev(() => G.debug.game.step(1.6));
+  check('놓치면 다시 기다림', (await ev(() => G.debug.game.info().fishing.phase)) === 'wait' && (await ev(() => G.mode)) === 'fishing');
+  // 다시 입질 → 챔질 → 줄다리기를 실제로 조작(표시가 초록 칸보다 낮으면 누르고, 높으면 뗀다)
+  await ev(() => { G.debug.game.forceFish('mackerel'); G.debug.game.fishBite(); G.debug.game.step(0.05); });
+  check('입질 단계', (await ev(() => G.debug.game.info().fishing.phase)) === 'bite');
+  await ev(() => { T.tap('act'); });
+  check('챔질 → 줄다리기 단계', (await ev(() => G.debug.game.info().fishing.phase)) === 'reel');
+  const played = await ev(() => {
+    const g = G.debug.game; let n = 0;
+    while (g.info().fishing && g.info().fishing.phase === 'reel' && n < 60 * 20) {
+      const f = g.info().fishing;
+      if (f.pos < f.zc) G.input.press('act'); else G.input.release('act');
+      g.step(1 / 60); n++;
+    }
+    G.input.release('act');
+    return n / 60;
+  });
+  const s = await ev(() => T.snap());
+  const e = await ev(() => T.ev[0]);
+  check('줄다리기를 직접 조작해 성공(초)', !!e && played < 12, +played.toFixed(2));
+  check('fish:caught 이벤트 {id,size,isNew,isBest}', !!e && e.id === 'mackerel' && e.size >= 20 && e.size <= 40 && e.isNew === true && e.isBest === false, e);
+  check('fishdex 갱신', s.fishdex.mackerel && s.fishdex.mackerel.n === 1 && s.fishdex.mackerel.best === e.size, s.fishdex);
+  check('인벤토리 고등어 1, stats.fish 1', s.inv.mackerel === 1 && s.stats.fish === 1, [s.inv.mackerel, s.stats.fish]);
+  check('mode = play 복귀', (await ev(() => G.mode)) === 'play');
+
+  // 두 번째: 같은 종 → isNew false, 최고 기록 판정
+  await ev(() => { G.debug.game.step(0.2); T.tap('act'); G.debug.game.step(0.6); G.debug.game.forceFish('mackerel'); G.debug.game.fishBite(); G.debug.game.step(0.05); T.tap('act'); G.debug.game.fishWin(); G.debug.game.step(0.05); });
+  const e2 = await ev(() => T.ev[1]);
+  const s2 = await ev(() => T.snap());
+  check('두 번째는 isNew=false, isBest는 크기 비교', !!e2 && e2.isNew === false && e2.isBest === (e2.size > e.size) && s2.fishdex.mackerel.n === 2 && s2.fishdex.mackerel.best === Math.max(e.size, e2.size), e2);
+
+  // 가만히 두면(줄다리기 실패) 달아나도 계속 낚시
+  await ev(() => { G.debug.game.step(0.2); T.tap('act'); G.debug.game.step(0.6); G.debug.game.fishBite(); G.debug.game.step(0.05); T.tap('act'); G.debug.game.step(9); });
+  check('줄다리기 실패 → 벌칙 없이 다시 기다림', ['wait', 'bite'].includes(await ev(() => (G.debug.game.info().fishing || {}).phase)), await ev(() => G.debug.game.info().fishing));
+  // 취소
+  await ev(() => { T.tap('cancel'); G.debug.game.step(0.1); });
+  check('cancel로 중단 → play', (await ev(() => G.mode)) === 'play' && (await ev(() => G.debug.game.info().fishing)) === null);
+
+  // 연못 + 밤 물고기 추첨
+  const pond = await ev(() => T.shore('pond'));
+  check('연못가 찾음', !!pond, pond);
+  const kinds = await ev(() => {
+    const g = G.debug.game, got = {};
+    g.setTime(22);
+    for (let i = 0; i < 25; i++) {
+      T.tap('act'); g.step(0.6); if (!g.info().fishing) break;
+      g.fishBite(); g.step(0.05); T.tap('act'); g.fishWin(); g.step(0.05); g.step(0.2);
+      G.state.player.energy = 100;
+    }
+    for (const e of T.ev.slice(2)) got[e.id] = (got[e.id] || 0) + 1;
+    return got;
+  });
+  const ids = Object.keys(kinds);
+  check('연못·밤에는 연못 물고기만(은어 제외)', ids.length > 0 && ids.every((id) => ['crucian', 'carp', 'catfish', 'goldcarp'].includes(id)), kinds);
+});
+
+/* ───────── 4. 사냥 ───────── */
+await run('활 사냥·게 잡기', async () => {
+  await fresh();
+  const spot = await ev(() => { const o = T.open(6); G.debug.game.tp(o.tx, o.ty); G.debug.game.face('right'); G.debug.game.noSpawn(true); G.debug.game.clearAnimals(); return o; });
+  // 활이 없으면 안내만
+  await ev(() => { T.toasts.length = 0; G.debug.game.spawnAnimal('rabbit', G.state.player.x + 70, G.state.player.y); T.tap('tool'); G.debug.game.step(0.5); });
+  check('활 없으면 화살 안 나감', (await ev(() => (G.state.stats.hunt | 0))) === 0 && (await ev(() => T.toasts.length)) === 1, await ev(() => T.toasts));
+  await ev(() => { G.inv.add('bow', 1, true); });
+  const s0 = await ev(() => T.snap());
+  await ev(() => { T.tap('tool'); G.debug.game.step(0.9); });
+  const s1 = await ev(() => T.snap());
+  check('토끼 사냥 → stats.hunt 1', s1.stats.hunt === 1, s1.stats.hunt);
+  check('생고기 드롭', (s1.inv.meat_raw | 0) === (s0.inv.meat_raw | 0) + 1, s1.inv.meat_raw);
+  check('동물 사라짐', (await ev(() => G.debug.game.info().animals.length)) === 0);
+  // 살짝 비껴 있어도 자동 조준
+  await ev(() => { G.debug.game.spawnAnimal('pheasant', G.state.player.x + 70, G.state.player.y - 18); G.debug.game.step(0.7); T.tap('tool'); G.debug.game.step(0.9); });
+  const s2 = await ev(() => T.snap());
+  check('비껴 선 꿩도 자동 조준으로 맞음(깃털 2~3)', s2.stats.hunt === 2 && (s2.inv.feather | 0) >= 2, [s2.stats.hunt, s2.inv.feather]);
+  // 멧돼지는 3대
+  const shots = await ev(() => {
+    const g = G.debug.game; let n = 0;
+    g.spawnAnimal('boar', G.state.player.x + 50, G.state.player.y);
+    for (let i = 0; i < 12 && g.info().animals.some((a) => a.kind === 'boar'); i++) {
+      // 달아나는 쪽을 바라보고 쏜다
+      const a = g.info().animals.find((a) => a.kind === 'boar'), p = G.state.player;
+      const dx = a.x - p.x, dy = a.y - p.y;
+      if (Math.hypot(dx, dy) > 100) g.tpx(a.x - 50, a.y);
+      g.face(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down'));
+      T.tap('tool'); n++; g.step(0.75);
+    }
+    return n;
+  });
+  const s3 = await ev(() => T.snap());
+  check('멧돼지는 3대 이상 맞혀야 잡힘', s3.stats.hunt === 3 && shots >= 3, { shots, hunt: s3.stats.hunt, hide: s3.inv.hide });
+  check('재장전 0.6초: 연타해도 화살 1발', await ev(() => { const g = G.debug.game; g.clearAnimals(); T.tap('tool'); g.step(0.15); T.tap('tool'); g.step(0.1); return g.info().arrows; }) === 1);
+
+  // 동물은 다가가면 달아난다
+  const flee = await ev(() => {
+    const g = G.debug.game; g.clearAnimals(); g.step(1);
+    const p = G.state.player;
+    g.spawnAnimal('rabbit', p.x + 30, p.y);
+    g.step(0.5);
+    const a = g.info().animals[0];
+    return { state: a.state, dist: Math.hypot(a.x - p.x, a.y - p.y) };
+  });
+  check('가까이 가면 도망', flee.state === 'flee' && flee.dist > 34, flee);
+
+  // 게 맨손 포획
+  const crab = await ev(() => {
+    const g = G.debug.game; g.clearAnimals();
+    const sh = T.shore('sea'); // 모래사장
+    const p = G.state.player;
+    const back = { left: [1, 0], right: [-1, 0], up: [0, 1], down: [0, -1] }[sh.dir];
+    // 게를 바로 앞(뒤돌아선 방향)에 놓는다
+    g.face({ left: 'right', right: 'left', up: 'down', down: 'up' }[sh.dir]);
+    g.spawnAnimal('crab', p.x + back[0] * 13, p.y + back[1] * 13 + 1);
+    const hint = T.hint();
+    T.tap('act'); g.step(0.5);
+    g.noSpawn(false);
+    return { hint, crab: G.state.inv.crab | 0, left: g.info().animals.length };
+  });
+  check('게 잡기 힌트·포획', crab.hint === '게 잡기' && crab.crab === 1 && crab.left === 0, crab);
+});
+
+/* ───────── 5. 반려동물 ───────── */
+await run('반려동물', async () => {
+  await fresh();
+  const spot = await ev(() => { const o = T.open(8); G.debug.game.tp(o.tx, o.ty); G.debug.game.step(0.2); return o; });
+  // 따라오기: 오른쪽으로 걸어간다
+  const follow = await ev(() => {
+    const g = G.debug.game;
+    const p0 = g.info().pet;
+    G.input.setStick(1, 0); g.step(1.6); G.input.setStick(0, 0);
+    const mid = g.info();
+    g.step(1.5);
+    const end = g.info();
+    return { petMoved: end.pet.x - p0.x, playerMoved: mid.player.x - p0.x, dist: Math.hypot(end.pet.x - end.player.x, end.pet.y - end.player.y), state: end.pet.state };
+  });
+  check('주인을 따라옴(2칸 이내)', follow.petMoved > 40 && follow.dist < 34, follow);
+  check('주인이 멈추면 앉음', follow.state === 'sit', follow.state);
+  // 10칸 넘게 벌어지면 순간이동
+  const tele = await ev(() => {
+    const g = G.debug.game; const p = G.state.player;
+    const pet = G.game.pet; pet.x = p.x - 200; pet.y = p.y;
+    g.step(0.1);
+    const i = g.info();
+    return Math.hypot(i.pet.x - i.player.x, i.pet.y - i.player.y);
+  });
+  check('10칸 넘게 벌어지면 곁으로 순간이동', tele < 40, +tele.toFixed(1));
+
+  // 쓰다듬기
+  const pat = await ev(() => {
+    const g = G.debug.game; const p = G.state.player;
+    g.face('right');
+    const pet = G.game.pet; pet.x = p.x + 12; pet.y = p.y; pet.state = 'sit';
+    const hint = T.hint();
+    const a0 = G.state.pet.affection;
+    const out = [];
+    for (let i = 0; i < 7; i++) { T.tap('act'); g.step(0.8); out.push(G.state.pet.affection - a0); }
+    return { hint, out, petted: G.state.pet.pettedToday, stat: G.state.stats.petpet };
+  });
+  check('힌트 = 쓰다듬기', pat.hint === '쓰다듬기', pat.hint);
+  check('친밀도 +2씩, 하루 5번까지만', JSON.stringify(pat.out) === JSON.stringify([2, 4, 6, 8, 10, 10, 10]) && pat.petted === 5, pat.out);
+  check('stats.petpet 은 7', pat.stat === 7, pat.stat);
+
+  // 반려동물이 앞에 끼어 있으면 쓰다듬기, 옆으로 비켜 있으면 앞의 대상이 우선
+  const prio = await ev(() => {
+    const g = G.debug.game; const save = { x: G.state.player.x, y: G.state.player.y };
+    const n = T.near('branch');
+    const D = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[n.dir];
+    const p = G.state.player; const pet = G.game.pet;
+    pet.x = p.x + D[0] * 11; pet.y = p.y + D[1] * 11; g.step(1 / 60);
+    const between = T.hint();
+    pet.x = p.x + D[1] * 14 + D[0] * 2; pet.y = p.y + D[0] * 14 + D[1] * 2; g.step(1 / 60);
+    const beside = T.hint();
+    g.tpx(save.x, save.y); g.step(0.5);
+    return { between, beside };
+  });
+  check('사이에 끼면 쓰다듬기, 옆에 있으면 나뭇가지 줍기', prio.between === '쓰다듬기' && prio.beside === '나뭇가지 줍기', prio);
+
+  // 선물: 물고 오는 과정 → 쓰다듬으면 받음
+  const gift = await ev(() => {
+    const g = G.debug.game;
+    const inv0 = Object.assign({}, G.state.inv);
+    g.petFetch();
+    const st0 = g.info().pet.state;
+    let n = 0;
+    while (g.info().pet.state === 'fetch' && n++ < 600) g.step(1 / 60);
+    const i = g.info();
+    const d = Math.hypot(i.pet.x - i.player.x, i.pet.y - i.player.y);
+    const giftId = i.pet.gift;
+    // 받기
+    const p = G.state.player; const pet = G.game.pet; pet.x = p.x + 12; pet.y = p.y; g.face('right'); g.step(1.2);
+    const hint = T.hint();
+    T.tap('act'); g.step(0.8);
+    return { st0, sec: n / 60, d, giftId, hint, got: (G.state.inv[giftId] | 0) - (inv0[giftId] | 0), after: g.info().pet.gift, stat: G.state.stats.petgift };
+  });
+  check('선물을 찾으러 갔다가 물고 돌아옴', gift.st0 === 'fetch' && !!gift.giftId && gift.d < 44 && gift.sec < 9, gift);
+  check('강아지 선물 목록 안의 아이템', ['branch', 'stone', 'shell', 'mushroom', 'iron'].includes(gift.giftId), gift.giftId);
+  check('힌트 = 선물 받기 → 쓰다듬으면 인벤토리로', gift.hint === '선물 받기' && gift.got === 1 && gift.after === null, gift);
+
+  // 선물 타이머가 실제로 돈다(90~150초)
+  const timer = await ev(() => { const g = G.debug.game; const t0 = g.info().pet.giftT; g.step(2); return { t0, d: t0 - g.info().pet.giftT }; });
+  check('선물 타이머 90~150초 범위에서 흐름', timer.t0 >= 55 && timer.t0 <= 150 && Math.abs(timer.d - 2) < 0.2, timer);
+
+  // 다음 날이 되면 쓰다듬기 횟수 초기화
+  await ev(() => { G.time.nextDay(420); });
+  check('다음 날 pettedToday = 0', (await ev(() => G.state.pet.pettedToday)) === 0);
+  // 고양이
+  await fresh({ petKind: 'cat', petVariant: 1 });
+  check('고양이로도 시작됨', (await ev(() => G.state.pet.kind)) === 'cat' && (await ev(() => !!G.game.pet)));
+});
+
+/* ───────── 6. 집 드나들기·잠 ───────── */
+await run('집·잠자기', async () => {
+  await fresh();
+  const door = await ev(() => { const d = G.world.homeDoor(); G.debug.game.tp(d.tx, d.ty); G.debug.game.face('up'); return d; });
+  check('문 앞 힌트 = 들어가기', (await ev(() => T.hint())) === '들어가기', await ev(() => T.hint()));
+  await ev(() => { T.tap('act'); });
+  await waitFor(() => G.world.cur === 'home', 5000); await settle();
+  const inH = await ev(() => { const i = G.debug.game.info(); const e = G.world.homeExit(); return { map: G.state.player.map, cur: G.world.cur, px: i.player.x, py: i.player.y, ex: e.tx * 16 + 8, ey: e.ty * 16, petd: Math.hypot(i.pet.x - i.player.x, i.pet.y - i.player.y), blocked: G.world.blocked(i.player.x, i.player.y - 5, 5) }; });
+  check('집 안으로 이동(state.player.map = home)', inH.map === 'home' && inH.cur === 'home', inH);
+  check('출구 매트 바로 위에 섬, 막힌 칸 아님', Math.abs(inH.px - inH.ex) < 10 && inH.py < inH.ey + 2 && inH.py > inH.ey - 20 && !inH.blocked, inH);
+  check('반려동물도 함께 들어옴', inH.petd < 30, +inH.petd.toFixed(1));
+
+  // 낮잠 (아침 8시)
+  const bed = await ev(() => {
+    const b = G.state.placed.home.find((o) => G.FURN[o.id].kind === 'bed');
+    const g = G.debug.game;
+    // 침낭 위에 선다
+    g.tpx(b.tx * 16 + 8, b.ty * 16 + 20);
+    return { b, hint: T.hint() };
+  });
+  check('침낭 힌트(아침) = 낮잠 자기', bed.hint === '낮잠 자기', bed);
+  await ev(() => { G.state.player.energy = 30; });
+  const n0 = await ev(() => T.snap());
+  await ev(() => { T.tap('act'); });
+  await page.waitForTimeout(150);
+  if (await ev(() => !!G.ui)) check('확인창 요청(ui:confirm)', (await ev(() => T.confirms.length)) === 1, await ev(() => T.confirms.map((c) => c.text)));
+  else console.log('  (UI 없음: 확인창 없이 바로 진행)');
+  await answerYes();
+  await waitFor((m) => G.state.time.minutes >= m + 119, 6000, n0.min); await settle();
+  const n1 = await ev(() => T.snap());
+  check('낮잠: 2시간 경과, 기력 +40, 날짜 그대로', Math.abs(n1.min - n0.min - 120) < 3 && Math.abs(n1.energy - 70) < 1 && n1.day === n0.day, { min: [n0.min, n1.min], energy: n1.energy });
+
+  // 밤에 잠자기
+  await ev(() => { G.debug.game.setTime(21); G.state.player.energy = 40; });
+  check('침낭 힌트(밤) = 잠자기', (await ev(() => T.hint())) === '잠자기', await ev(() => T.hint()));
+  await ev(() => { T.confirms.length = 0; T.tap('act'); });
+  await page.waitForTimeout(150);
+  await answerYes();
+  await waitFor(() => G.state.time.day === 2, 6000); await settle();
+  const s = await ev(() => T.snap());
+  const saved = await ev(() => { const r = G.readSave(); return r ? { day: r.time.day, energy: r.player.energy, map: r.player.map } : null; });
+  check('잠자기: day 2, 오전 7시, 기력 100', s.day === 2 && Math.abs(s.min - 420) < 3 && s.energy === 100, { day: s.day, min: s.min, energy: s.energy });
+  check('stats.sleep = 1', s.stats.sleep === 1, s.stats.sleep);
+  check('저장됨(day 2, map home)', !!saved && saved.day === 2 && saved.energy === 100 && saved.map === 'home', saved);
+
+  // 나가기
+  const ex = await ev(() => { const e = G.world.homeExit(); G.debug.game.tp(e.tx, e.ty - 1); G.debug.game.face('down'); return T.hint(); });
+  check('출구 앞 힌트 = 나가기', ex === '나가기', ex);
+  await ev(() => { T.tap('act'); });
+  await waitFor(() => G.world.cur === 'island', 5000); await settle();
+  const out = await ev(() => { const i = G.debug.game.info(); const d = G.world.homeDoor(); return { map: G.state.player.map, dx: i.player.x - (d.tx * 16 + 8), dy: i.player.y - d.ty * 16, petd: Math.hypot(i.pet.x - i.player.x, i.pet.y - i.player.y), blocked: G.world.blocked(i.player.x, i.player.y - 5, 5), dir: i.player.dir }; });
+  check('섬으로 나옴, 문 앞 타일에 섬', out.map === 'island' && Math.abs(out.dx) < 9 && out.dy >= 0 && out.dy <= 16 && !out.blocked, out);
+  check('반려동물도 함께 나옴', out.petd < 30, +out.petd.toFixed(1));
+
+  // 문을 향해 계속 걸으면 자동으로 들어감
+  await ev(() => { const d = G.world.homeDoor(); G.debug.game.tp(d.tx, d.ty); });
+  await page.keyboard.down('KeyW');
+  const auto = await waitFor(() => G.world.cur === 'home', 4000);
+  await page.keyboard.up('KeyW');
+  await settle();
+  check('문 쪽으로 밀면 자동으로 들어감', auto);
+  // 저장 → 이어하기: 집 안에서 다시 시작
+  const cont = await ev(() => { G.save(); G.continue(); const i = G.debug.game.info(); return { map: i.map, blocked: G.world.blocked(i.player.x, i.player.y - 5, 5) }; });
+  check('집 안에서 저장 후 이어하기 → 집 안, 안 낌', cont.map === 'home' && !cont.blocked, cont);
+});
+
+/* ───────── 7. 기절·새벽 ───────── */
+await run('기절·새벽 곯아떨어짐', async () => {
+  await fresh();
+  await ev(() => { G.state.inv.wood = 7; G.state.player.energy = 0.3; G.state.player.hunger = 0; });
+  await ev(() => G.debug.game.step(3)); // 배고픔 0 → 기력이 서서히 줄어 0
+  await waitFor(() => G.state.time.day === 2, 7000); await settle();
+  const s = await ev(() => T.snap());
+  const pos = await ev(() => { const i = G.debug.game.info(); const b = G.state.placed.home.find((o) => G.FURN[o.id].kind === 'bed'); return { map: i.map, d: Math.hypot(i.player.x - (b.tx * 16 + 8), i.player.y - (b.ty * 16 + 16)), blocked: G.world.blocked(i.player.x, i.player.y - 5, 5) }; });
+  check('기력 0 → 다음 날 오전 8시, 기력 60', s.day === 2 && Math.abs(s.min - 480) < 8 && s.energy === 60, { day: s.day, min: s.min, energy: s.energy });
+  check('집 안 침낭 옆에서 깸', pos.map === 'home' && pos.d < 40 && !pos.blocked, pos);
+  check('물건 손실 없음', s.inv.wood === 7 && s.inv.axe === 1, s.inv);
+  check('기절도 저장됨', (await ev(() => { const r = G.readSave(); return r && r.time.day; })) === 2);
+
+  // 새벽 2시
+  await fresh();
+  await ev(() => { G.debug.game.setTime(1.9); G.state.player.energy = 80; });
+  await ev(() => G.debug.game.step(6)); // 6초 = 9분 → 02:03
+  await waitFor(() => G.state.time.day === 2, 7000); await settle();
+  const s2 = await ev(() => T.snap());
+  check('time:late → 다음 날 오전 8시, 기력 60, 집 안', s2.day === 2 && Math.abs(s2.min - 480) < 8 && s2.energy === 60 && s2.map === 'home', { day: s2.day, min: s2.min, energy: s2.energy, map: s2.map });
+  await ev(() => G.debug.game.step(2));
+  check('깬 뒤 다시 쓰러지지 않음', (await ev(() => G.state.time.day)) === 2 && (await ev(() => G.mode)) === 'play');
+
+  // 낚시 도중 새벽이 되어도 안전
+  await fresh();
+  await ev(() => { G.inv.add('rod', 1, true); T.shore('sea'); T.tap('act'); G.debug.game.step(0.6); G.debug.game.setTime(1.99); G.debug.game.step(2); });
+  await waitFor(() => G.state.time.day === 2, 7000); await settle();
+  check('낚시 중 새벽 2시 → 낚시 접고 집에서 깸', (await ev(() => G.state.player.map)) === 'home' && (await ev(() => G.debug.game.info().fishing)) === null && (await ev(() => G.mode)) === 'play');
+});
+
+/* ───────── 8. 앉기·불멍 ───────── */
+await run('앉기·불멍', async () => {
+  await fresh();
+  const setup = await ev(() => {
+    const g = G.debug.game;
+    const o = T.open(6);
+    const seat = G.world.place('log_seat', o.tx + 1, o.ty);
+    g.tp(o.tx, o.ty); g.face('right');
+    return { o, seat: !!seat, hint: T.hint() };
+  });
+  check('의자 앞 힌트 = 앉기', setup.seat && setup.hint === '앉기', setup);
+  const sit = await ev(() => {
+    const g = G.debug.game;
+    G.state.player.energy = 50;
+    T.tap('act'); g.step(0.1);
+    const s0 = g.info().player.sit;
+    const sx = G.state.player.x;
+    g.step(4);
+    return { s0, e: G.state.player.energy, stat: G.state.stats.sit, savedX: sx, runtimeX: g.info().player.x };
+  });
+  check('앉음', sit.s0 === true);
+  check('불 없이 기력 +1.5/초', Math.abs(sit.e - 56) < 0.4, +sit.e.toFixed(2));
+  check('stats.sit 초 단위 증가', sit.stat >= 3 && sit.stat <= 5, sit.stat);
+  check('앉은 동안 저장 좌표는 일어설 자리(의자 속 아님)', sit.savedX !== sit.runtimeX, [sit.savedX, sit.runtimeX]);
+  // 이동 입력으로 일어남
+  const up = await ev(() => { const g = G.debug.game; G.input.setStick(-1, 0); g.step(0.3); G.input.setStick(0, 0); const i = g.info(); return { sit: i.player.sit, blocked: G.world.blocked(i.player.x, i.player.y - 5, 5) }; });
+  check('이동 입력으로 일어남(막힌 칸 아님)', up.sit === false && !up.blocked, up);
+
+  // 모닥불 곁
+  const fire = await ev((o) => {
+    const g = G.debug.game;
+    g.tp(o.tx, o.ty); g.face('right'); // 반려동물을 치워 두고(가구는 반려동물 위에 못 놓는다) 모닥불을 놓는다
+    const placed = !!G.world.place('campfire', o.tx + 3, o.ty);
+    const hint = T.hint();
+    G.state.player.energy = 50;
+    const fx0 = (G.world.fxLog || []).length;
+    T.tap('act'); g.step(0.1); g.step(4);
+    const e = G.state.player.energy;
+    g.step(12);
+    return { placed, hint, e, fire: g.info().player.fire, firegaze: G.state.stats.firegaze };
+  }, setup.o);
+  check('모닥불 3칸 안: 힌트 = 불멍하기, 기력 +3/초', fire.hint === '불멍하기' && Math.abs(fire.e - 62) < 0.6 && fire.fire, fire);
+  // 밤에 주인이 앉으면 반려동물이 잠
+  const pet = await ev(() => { const g = G.debug.game; g.setTime(22); g.step(6); return g.info().pet.state; });
+  check('밤에 주인이 앉아 있으면 반려동물이 잠듦', pet === 'sleep', pet);
+  // 모닥불: 요리 패널 요청
+  const cook = await ev((o) => {
+    const g = G.debug.game; let opened = null;
+    const h = G.bus.on('ui:open', (x) => { opened = x; });
+    T.tap('act'); g.step(0.2); // 일어남
+    g.tp(o.tx + 3, o.ty + 1); g.face('up');
+    const hint = T.hint();
+    T.tap('act');
+    G.bus.off('ui:open', h);
+    return { hint, opened, mode: G.mode };
+  }, setup.o);
+  check('모닥불 앞 힌트 = 요리하기 → ui:open cook', cook.hint === '요리하기' && cook.opened === 'cook', cook);
+  await ev(() => { if (G.mode !== 'play') { G.input.press('cancel'); } });
+  await page.waitForTimeout(250);
+  await ev(() => { G.input.release('cancel'); if (G.mode !== 'play') G.setMode('play'); });
+});
+
+/* ───────── 9. 모드별 정지 ───────── */
+await run('모드별 정지', async () => {
+  await fresh();
+  await ev(() => { const o = T.open(4); G.debug.game.tp(o.tx, o.ty); });
+  for (const m of ['panel', 'cut', 'title']) {
+    const r = await ev((mode) => {
+      const g = G.debug.game;
+      const before = { min: G.state.time.minutes, x: G.state.player.x, h: G.state.player.hunger };
+      const prev = G.mode; G.mode = mode; // 이벤트 없이 모드만 바꿔 검사
+      G.input.setStick(1, 0); G.input.press('act');
+      for (let i = 0; i < 120; i++) { G.game.update(1 / 60); G.input.endFrame(); }
+      G.input.setStick(0, 0); G.input.release('act');
+      const after = { min: G.state.time.minutes, x: G.state.player.x, h: G.state.player.hunger };
+      G.mode = prev;
+      return { before, after };
+    }, m);
+    check(m + ': 시간·포만감·이동 정지', r.before.min === r.after.min && r.before.x === r.after.x && r.before.h === r.after.h, r);
+  }
+  const b = await ev(() => {
+    const g = G.debug.game;
+    const br = T.near('branch');
+    const inv0 = G.state.inv.branch | 0;
+    const before = { min: G.state.time.minutes, x: G.state.player.x };
+    G.mode = 'build';
+    G.input.press('act'); G.game.update(1 / 60);
+    const actStill = G.input.hit('act'); // 게임이 act를 소비하지 않았나
+    G.input.endFrame(); G.input.release('act');
+    const dir = { left: 1, right: -1 }[br.dir] || 0;
+    G.input.setStick(dir || 1, 0); for (let i = 0; i < 40; i++) { G.game.update(1 / 60); G.input.endFrame(); } G.input.setStick(0, 0);
+    const after = { min: G.state.time.minutes, x: G.state.player.x };
+    G.mode = 'play';
+    return { actStill, inv: (G.state.inv.branch | 0) - inv0, moved: Math.abs(after.x - before.x), dmin: after.min - before.min };
+  });
+  check('build: 이동 가능, 시간 흐름, act는 소비 안 함(채집 안 함)', b.actStill && b.inv === 0 && b.moved > 20 && b.dmin > 0.5, b);
+
+  // 힌트는 바뀔 때만 emit
+  const h = await ev(() => {
+    const g = G.debug.game;
+    T.near('branch'); g.step(0.1);
+    T.hints.length = 0;
+    g.step(2);
+    const same = T.hints.length;
+    g.face({ left: 'right', right: 'left', up: 'down', down: 'up' }[G.state.player.dir]); g.step(0.2);
+    return { same, after: T.hints.slice() };
+  });
+  check('힌트는 바뀔 때만 emit(2초 동안 0회, 돌아서면 null 1회)', h.same === 0 && h.after.length === 1 && h.after[0] === null, h);
+
+  // 포만감 감소 속도: 하루(06~24시 = 720초)에 약 55
+  const hun = await ev(() => { const g = G.debug.game; G.state.player.hunger = 80; G.state.time.minutes = 600; const m0 = G.state.time.minutes; g.step(60); return { d: 80 - G.state.player.hunger, min: G.state.time.minutes - m0 }; });
+  check('60초에 게임 90분, 포만감 약 4.6 감소', Math.abs(hun.min - 90) < 1 && Math.abs(hun.d - 4.58) < 0.3, hun);
+  // 배고프면 느려짐
+  const slow = await ev(() => {
+    const g = G.debug.game; const o = T.open(8); g.tp(o.tx, o.ty); g.clearAnimals();
+    G.state.player.hunger = 80; let x0 = G.state.player.x; G.input.setStick(1, 0); g.step(1); const fast = G.state.player.x - x0;
+    g.tp(o.tx, o.ty); G.state.player.hunger = 0; G.state.player.energy = 100; x0 = G.state.player.x; g.step(1); const slowv = G.state.player.x - x0; G.input.setStick(0, 0);
+    G.state.player.hunger = 80;
+    return { fast, slowv };
+  });
+  check('속도 약 62px/s, 배고프면 느려짐', Math.abs(slow.fast - 62) < 3 && slow.slowv < slow.fast * 0.7, slow);
+});
+
+/* ───────── 10. 연속 플레이 시뮬레이션 ───────── */
+await run('연속 플레이 30초(실시간) + 가속 시뮬레이션', async () => {
+  await fresh();
+  await ev(() => { G.debug.game.giveAll(); });
+  const errBefore = errors.length;
+  // 실시간 30초: 진짜 키 입력으로 돌아다니며 이것저것 누른다
+  const keys = ['KeyD', 'KeyS', 'KeyA', 'KeyW'];
+  const t0 = Date.now();
+  let i = 0;
+  while (Date.now() - t0 < 30000) {
+    const k = keys[(Math.random() * 4) | 0];
+    await page.keyboard.down(k);
+    await page.waitForTimeout(250 + Math.random() * 500);
+    if (i % 2 === 0) { await page.keyboard.down('Space'); await page.waitForTimeout(120 + Math.random() * 500); await page.keyboard.up('Space'); }
+    if (i % 3 === 0) { await page.keyboard.press('KeyF'); }
+    await page.keyboard.up(k);
+    // 떠 있는 확인창·패널은 닫는다(요리 패널, 잠자기 확인 등). 확인창은 절반쯤 수락
+    await ev((yes) => {
+      if (T.confirms.length && yes) { const b = document.querySelector('.cf-yes'); if (b && b.offsetParent !== null) b.click(); }
+      T.confirms.length = 0;
+      if (G.mode === 'panel' && G.debug.ui && G.debug.ui.close) G.debug.ui.close();
+      if (G.mode === 'panel' || G.mode === 'build') G.setMode('play');
+    }, i % 4 === 1);
+    i++;
+  }
+  await settle();
+  if ((await ev(() => G.mode)) === 'title') { check('실시간 플레이 중 타이틀로 튕기지 않음', false); await fresh(); await ev(() => G.debug.game.giveAll()); }
+  const st = await ev(() => ({ mode: G.mode, info: G.debug.game.info(), s: T.snap() }));
+  check('실시간 30초 동안 콘솔 에러 0건', errors.length === errBefore, errors.slice(errBefore, errBefore + 5));
+  check('끝난 뒤에도 정상 상태', ['play', 'fishing'].includes(st.mode) && isFinite(st.info.player.x) && isFinite(st.info.pet.x), { mode: st.mode, map: st.info.map, animals: st.info.animals.length });
+
+  // 가속 3분: 무작위 입력
+  const errBefore2 = errors.length;
+  await ev(() => {
+    const g = G.debug.game;
+    if (G.mode !== 'play') G.setMode('play');
+    let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    for (let k = 0; k < 360; k++) {
+      const a = rnd() * 6.283;
+      G.input.setStick(rnd() < 0.2 ? 0 : Math.cos(a), rnd() < 0.2 ? 0 : Math.sin(a));
+      if (rnd() < 0.6) G.input.press('act');
+      if (rnd() < 0.3) G.input.press('tool');
+      g.step(0.25);
+      G.input.release('act'); G.input.release('tool');
+      if (rnd() < 0.1) { G.input.press('cancel'); g.step(0.05); G.input.release('cancel'); }
+      g.step(0.25);
+      // 확인창은 절반쯤 수락
+      while (T.confirms.length) { const c = T.confirms.shift(); if (rnd() < 0.5) c.onYes(); }
+      if (G.mode === 'panel' || G.mode === 'build' || G.mode === 'cut') G.setMode('play');
+      G.state.player.energy = Math.max(G.state.player.energy, 30);
+    }
+    G.input.setStick(0, 0);
+  });
+  await page.waitForTimeout(300);
+  await settle();
+  const st2 = await ev(() => ({ mode: G.mode, info: G.debug.game.info(), s: T.snap(), missing: G.sprites.missing() }));
+  check('가속 3분 동안 콘솔 에러 0건', errors.length === errBefore2, errors.slice(errBefore2, errBefore2 + 5));
+  check('좌표·수치가 모두 유한', [st2.info.player.x, st2.info.player.y, st2.info.pet.x, st2.info.pet.y, st2.s.energy, st2.s.hunger, st2.s.min].every(Number.isFinite), st2.s);
+  check('플레이어가 막힌 칸에 끼지 않음', !(await ev(() => { const i = G.debug.game.info(); return !i.player.sit && G.world.blocked(i.player.x, i.player.y - 5, 5); })));
+  console.log('  (참고) 3분 뒤 통계:', JSON.stringify(st2.s.stats), '| 동물', st2.info.animals.length, '| 누락 스프라이트', st2.missing.length);
+});
+
+/* ───────── 결과 ───────── */
+const fail = results.filter((r) => !r.ok);
+console.log('\n════ 결과: ' + (results.length - fail.length) + '/' + results.length + ' 통과 ════');
+for (const f of fail) console.log('  실패: [' + f.group + '] ' + f.name + (f.detail !== undefined ? ' → ' + JSON.stringify(f.detail) : ''));
+const uniq = [...new Set(errors)];
+console.log('콘솔 에러 총 ' + errors.length + '건' + (uniq.length ? ':' : ''));
+for (const e of uniq.slice(0, 15)) console.log('  ' + e.slice(0, 300));
+await browser.close();
+process.exit(fail.length ? 1 : 0);

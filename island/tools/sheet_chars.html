@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>도트 A 접촉 시트</title>
+<style>
+  html, body { margin: 0; background: #16352e; color: #1b1a26; font: 11px/1.2 monospace; }
+  #head { padding: 4px 8px; color: #f3e2bd; font-size: 13px; }
+  .zone { padding: 6px 6px 10px; }
+  .zone h2 { margin: 0 0 4px; font-size: 12px; font-weight: 700; }
+  .cell { display: inline-block; vertical-align: top; margin: 0 6px 6px 0; }
+  .cell canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+  .cell span { display: block; font-size: 10px; white-space: nowrap; }
+  .bad { color: #d9574a; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="head"></div>
+<div id="sheet"></div>
+<script src="../js/core.js"></script>
+<script src="../js/data.js"></script>
+<script src="../js/sprites_chars.js"></script>
+<script>
+(function () {
+  'use strict';
+  const G = window.G;
+
+  /* SPEC 3장 "도트 A" 목록: [이름, 프레임폭, 프레임높이, 프레임 수, 앵커] */
+  const REQ = [];
+  const add = (n, w, h, f, a) => REQ.push({ n, w, h, f, a });
+  for (let L = 0; L < 4; L++) {
+    const p = 'p' + L + '_';
+    for (const d of ['down', 'up', 'side']) add(p + d, 16, 24, 4, 'bc');
+    for (const d of ['down', 'up', 'side']) add(p + 'act_' + d, 16, 24, 3, 'bc');
+    add(p + 'sit', 16, 24, 1, 'bc');
+    for (const d of ['side', 'down', 'up']) add(p + 'hold_' + d, 16, 24, 1, 'bc');
+  }
+  for (const t of ['tool_axe', 'tool_pickaxe', 'tool_rod', 'tool_bow']) add(t, 16, 16, 1, 'c');
+  for (const k of ['dog', 'cat']) for (let V = 0; V < 3; V++) {
+    const p = k + V + '_';
+    for (const d of ['down', 'up', 'side']) add(p + d, 16, 16, 4, 'bc');
+    add(p + 'sit', 16, 16, 1, 'bc'); add(p + 'sleep', 16, 16, 2, 'bc'); add(p + 'happy', 16, 16, 2, 'bc');
+  }
+  add('rabbit_side', 16, 16, 4, 'bc'); add('rabbit_idle', 16, 16, 2, 'bc');
+  add('boar_side', 24, 16, 4, 'bc'); add('boar_idle', 24, 16, 2, 'bc');
+  add('pheasant_side', 16, 16, 4, 'bc'); add('pheasant_idle', 16, 16, 2, 'bc');
+  add('crab', 16, 16, 2, 'bc');
+  add('butterfly', 8, 8, 2, 'c'); add('seagull', 16, 16, 2, 'c'); add('fishshadow', 16, 8, 2, 'c');
+  add('fx_heart', 8, 8, 1, 'c'); add('fx_zzz', 8, 8, 1, 'c'); add('fx_note', 8, 8, 1, 'c');
+  add('fx_sparkle', 8, 8, 2, 'c'); add('fx_puff', 16, 16, 4, 'c'); add('fx_splash', 16, 16, 4, 'c');
+  add('fx_leaf', 8, 8, 2, 'c'); add('fx_chip', 4, 4, 1, 'c'); add('fx_stonechip', 4, 4, 1, 'c');
+  add('fx_ember', 2, 2, 2, 'c'); add('fx_bang', 10, 12, 1, 'c'); add('fx_question', 10, 12, 1, 'c');
+  add('bobber', 8, 8, 2, 'c'); add('arrow', 12, 5, 1, 'c'); add('shadow', 16, 6, 1, 'c'); add('shadow_s', 10, 4, 1, 'c');
+
+  /* 계약 검증: 누락·규격 불일치 */
+  function verify() {
+    const missing = [], wrong = [];
+    for (const r of REQ) {
+      const s = G.sprites.get(r.n);
+      if (!s) { missing.push(r.n); continue; }
+      const ax = r.a === 'bc' ? Math.floor(r.w / 2) : Math.floor(r.w / 2);
+      const ay = r.a === 'bc' ? r.h : Math.floor(r.h / 2);
+      if (s.fw !== r.w || s.fh !== r.h || s.frames !== r.f || s.ax !== ax || s.ay !== ay)
+        wrong.push(r.n + ' (' + s.fw + 'x' + s.fh + ' ' + s.frames + 'f anchor ' + s.ax + ',' + s.ay + ' ≠ ' + r.w + 'x' + r.h + ' ' + r.f + 'f ' + ax + ',' + ay + ')');
+    }
+    const names = {};
+    REQ.forEach((r) => (names[r.n] = 1));
+    const extra = Object.keys(G.sprites.map).filter((n) => !names[n]);
+    return { required: REQ.length, registered: Object.keys(G.sprites.map).length, missing, wrong, extra, lint: (G.debug && G.debug.charsLint) || [] };
+  }
+
+  const ZONES = { grass: '#6fb04a', sand: '#ecd9a3', night: '#232946', sea: '#3fa9c2' };
+
+  /* opts: {scale, filter(정규식 문자열), zones:['grass','sand'], sep(프레임 사이 틈 px)} */
+  function render(opts) {
+    opts = opts || {};
+    const scale = opts.scale || 6;
+    const re = opts.filter ? new RegExp(opts.filter) : null;
+    const zones = opts.zones || ['grass', 'sand'];
+    const sep = opts.sep == null ? 1 : opts.sep;
+    const root = document.getElementById('sheet');
+    root.innerHTML = '';
+    for (const z of zones) {
+      const zone = document.createElement('div');
+      zone.className = 'zone';
+      zone.style.background = ZONES[z] || z;
+      if (z === 'night' || z === 'sea') zone.style.color = '#f3e2bd';
+      const h = document.createElement('h2');
+      h.textContent = z + ' ×' + scale;
+      zone.appendChild(h);
+      for (const r of REQ) {
+        if (re && !re.test(r.n)) continue;
+        const s = G.sprites.get(r.n);
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        const fw = s ? s.fw : r.w, fh = s ? s.fh : r.h, n = s ? s.frames : r.f;
+        const c = document.createElement('canvas');
+        c.width = n * fw + (n - 1) * sep; c.height = fh;
+        c.style.width = c.width * scale + 'px'; c.style.height = c.height * scale + 'px';
+        const x = c.getContext('2d');
+        x.imageSmoothingEnabled = false;
+        for (let f = 0; f < n; f++) {
+          if (s) x.drawImage(s.canvas, f * fw, 0, fw, fh, f * (fw + sep), 0, fw, fh);
+          else { x.fillStyle = '#ff00ff'; x.fillRect(f * (fw + sep), 0, fw, fh); }
+        }
+        const lab = document.createElement('span');
+        lab.textContent = r.n;
+        if (!s) lab.className = 'bad';
+        cell.appendChild(c); cell.appendChild(lab);
+        zone.appendChild(cell);
+      }
+      root.appendChild(zone);
+    }
+    return verify();
+  }
+
+  /* 장면 미리보기: 실제 게임 배율로 캐릭터·반려동물·동물이 한 화면에 섞인 모습 */
+  function scene(opts) {
+    opts = opts || {};
+    const scale = opts.scale || 4;
+    const root = document.getElementById('sheet');
+    root.innerHTML = '';
+    const W = 320, H = 150;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.style.cssText = 'display:block;image-rendering:pixelated;width:' + W * scale + 'px;height:' + H * scale + 'px';
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = false;
+    x.fillStyle = ZONES.grass; x.fillRect(0, 0, W, 75);
+    x.fillStyle = ZONES.sand; x.fillRect(0, 75, W, 75);
+    const D = (n, px, py, f, flip) => { G.sprites.draw(x, 'shadow', px, py - 1, 0); G.sprites.draw(x, n, px, py, f || 0, flip); };
+    const Ds = (n, px, py, f, flip) => { G.sprites.draw(x, 'shadow_s', px, py - 1, 0); G.sprites.draw(x, n, px, py, f || 0, flip); };
+    for (let row = 0; row < 2; row++) {
+      const y = row * 75;
+      for (let L = 0; L < 4; L++) {
+        D('p' + L + '_down', 14 + L * 20, y + 34, 0);
+        D('p' + L + '_side', 14 + L * 20, y + 66, 1, L % 2 === 1);
+      }
+      D('p0_up', 96, y + 34, 0); D('p1_sit', 116, y + 34, 0); D('p2_hold_side', 96, y + 66, 0); D('p3_act_side', 118, y + 66, 1);
+      G.sprites.draw(x, 'tool_rod', 108, y + 52, 0); G.sprites.draw(x, 'tool_axe', 130, y + 52, 0);
+      for (let V = 0; V < 3; V++) {
+        Ds('dog' + V + '_side', 150 + V * 19, y + 30, 0); Ds('dog' + V + '_down', 150 + V * 19, y + 50, 0); Ds('dog' + V + '_sit', 150 + V * 19, y + 70, 0);
+        Ds('cat' + V + '_side', 212 + V * 19, y + 30, 0); Ds('cat' + V + '_down', 212 + V * 19, y + 50, 0); Ds('cat' + V + '_sit', 212 + V * 19, y + 70, 0);
+      }
+      Ds('rabbit_side', 274, y + 26, 0); Ds('pheasant_side', 296, y + 26, 0); D('boar_side', 282, y + 48, 0); Ds('crab', 306, y + 50, 0);
+      Ds('dog0_sleep', 274, y + 70, 0); Ds('cat0_sleep', 296, y + 70, 0);
+      G.sprites.draw(x, 'fx_heart', 150, y + 10, 0); G.sprites.draw(x, 'fx_zzz', 286, y + 56, 0); G.sprites.draw(x, 'fx_bang', 212, y + 8, 0);
+      G.sprites.draw(x, 'butterfly', 60, y + 8, 0); G.sprites.draw(x, 'seagull', 250, y + 8, 0);
+    }
+    root.appendChild(c);
+    return verify();
+  }
+
+  window.Sheet = { render, scene, verify, REQ };
+  const v = render();
+  document.getElementById('head').textContent =
+    '도트 A 접촉 시트 — 필요 ' + v.required + ' / 등록 ' + v.registered + ' / 누락 ' + v.missing.length + ' / 규격 불일치 ' + v.wrong.length + ' / 목록 밖 ' + v.extra.length;
+  if (v.missing.length) console.error('[sheet] 누락 스프라이트: ' + v.missing.join(', '));
+  if (v.wrong.length) console.error('[sheet] 규격 불일치: ' + v.wrong.join(' | '));
+  if (v.extra.length) console.warn('[sheet] SPEC 목록 밖 등록: ' + v.extra.join(', '));
+  if (v.lint.length) console.error('[sheet] 격자 오류: ' + v.lint.join(' | '));
+  if (!v.missing.length && !v.wrong.length) console.log('[sheet] 누락 없음, 규격 일치 (' + v.required + '개)');
+})();
+</script>
+</body>
+</html>
