@@ -49,6 +49,9 @@
     roasted_marshmallow: { name: '구운 마시멜로', cat: 'food', desc: '겉은 바삭, 속은 말랑.', food: { hunger: 8, energy: 18 } },
     hot_cocoa: { name: '핫초코', cat: 'food', desc: '밤공기에 딱 어울려요.', food: { hunger: 6, energy: 35 } },
     berry_tea: { name: '산딸기차', cat: 'food', desc: '은은하게 달콤한 차.', food: { hunger: 10, energy: 25 } },
+    smoked_fish: { name: '훈제 생선', cat: 'food', desc: '훈제소에서 천천히 익힌 생선. 든든하고 오래가요.', food: { hunger: 38, energy: 14 }, pet: 7 },
+    jerky: { name: '육포', cat: 'food', desc: '쫄깃하게 말린 고기. 들고 다니기 좋아요.', food: { hunger: 34, energy: 20 }, pet: 8 },
+    antler: { name: '사슴뿔', cat: 'mat', desc: '숲에서 얻은 멋진 뿔. 벽에 걸면 근사해요.' },
     // 와일드카드(제작 재료 표기용, 인벤토리에는 들어가지 않음)
     '@fish': { name: '물고기 아무거나', cat: 'misc', pseudo: true, desc: '' },
   });
@@ -66,6 +69,12 @@
     sweetfish: { name: '은어', where: 'pond', time: 'day', w: 18, diff: 2, size: [12, 25] },
     carp: { name: '잉어', where: 'pond', time: 'any', w: 14, diff: 3, size: [30, 80] },
     catfish: { name: '메기', where: 'pond', time: 'night', w: 12, diff: 3, size: [30, 90], rain: 3 },
+    rockfish: { name: '우럭', where: 'sea', time: 'any', w: 18, diff: 2, size: [20, 45] },
+    puffer: { name: '복어', where: 'sea', time: 'day', w: 8, diff: 2, size: [15, 35] },
+    seabass: { name: '농어', where: 'sea', time: 'day', w: 9, diff: 3, size: [40, 90] },
+    octopus: { name: '문어', where: 'sea', time: 'night', w: 8, diff: 3, size: [30, 60] },
+    trout: { name: '송어', where: 'pond', time: 'day', w: 12, diff: 3, size: [25, 60], rain: 2 },
+    eel: { name: '뱀장어', where: 'pond', time: 'night', w: 7, diff: 4, size: [40, 90], rain: 2 },
     goldcarp: { name: '황금잉어', where: 'pond', time: 'any', w: 2, diff: 5, size: [40, 90], rain: 2 },
   };
   for (const id in G.FISH) {
@@ -93,6 +102,8 @@
     pebble: { name: '조약돌', tool: null, hp: 1, solid: false, respawn: 1, sprite: 'pebble', stat: 'forage', drops: [{ id: 'stone', min: 1, max: 1 }] },
     driftwood: { name: '유목', tool: null, hp: 1, solid: false, respawn: 2, sprite: 'driftwood', stat: 'forage', drops: [{ id: 'branch', min: 1, max: 2 }, { id: 'wood', min: 1, max: 1, p: 0.5 }] },
     shell: { name: '조개껍데기', tool: null, hp: 1, solid: false, respawn: 1, sprite: 'shell', stat: 'forage', drops: [{ id: 'shell', min: 1, max: 1 }] },
+    // respawn -1 = 한 번 주우면 다시 생기지 않음. special 'blueprint' = 주우면 G.blueprints.find() 호출(드롭 없음)
+    bottle: { name: '유리병 편지', tool: null, hp: 1, solid: false, respawn: -1, sprite: 'bottle', stat: 'bottle', special: 'blueprint', drops: [] },
     crate: { name: '표류 상자', tool: null, hp: 1, solid: true, respawn: 0, sprite: 'crate', stat: 'crate', drops: [{ id: 'marshmallow', min: 2, max: 3 }, { id: 'cocoa', min: 1, max: 2 }, { id: 'cloth', min: 1, max: 2 }, { id: 'rope', min: 0, max: 1 }] },
   };
 
@@ -104,6 +115,10 @@
     rabbit: { name: '토끼', hp: 1, speed: 26, flee: 78, sense: 44, habitat: ['GRASS', 'FOREST'], max: 5, sprite: 'rabbit', drops: [{ id: 'meat_raw', min: 1, max: 1 }, { id: 'hide', min: 1, max: 1, p: 0.5 }] },
     pheasant: { name: '꿩', hp: 1, speed: 22, flee: 70, sense: 52, habitat: ['GRASS'], max: 3, sprite: 'pheasant', drops: [{ id: 'meat_raw', min: 1, max: 1 }, { id: 'feather', min: 2, max: 3 }] },
     boar: { name: '멧돼지', hp: 3, speed: 18, flee: 64, sense: 36, habitat: ['FOREST'], max: 2, sprite: 'boar', drops: [{ id: 'meat_raw', min: 2, max: 3 }, { id: 'hide', min: 1, max: 2 }] },
+    // nearPond: 연못가에만 산다. night: 밤에만 나타난다. hostile: 불빛을 피하고, 플레이어에게 닿으면 놀라게만 하고 달아난다(평화 모드면 안 나옴)
+    deer: { name: '사슴', hp: 2, speed: 24, flee: 92, sense: 72, habitat: ['FOREST', 'GRASS'], max: 2, sprite: 'deer', drops: [{ id: 'meat_raw', min: 2, max: 2 }, { id: 'hide', min: 1, max: 2 }, { id: 'antler', min: 1, max: 1, p: 0.45 }] },
+    duck: { name: '오리', hp: 1, speed: 18, flee: 62, sense: 42, habitat: ['GRASS', 'SAND'], nearPond: true, max: 3, sprite: 'duck', drops: [{ id: 'meat_raw', min: 1, max: 1 }, { id: 'feather', min: 1, max: 2 }] },
+    wolf: { name: '늑대', hp: 3, speed: 30, flee: 96, sense: 120, habitat: ['FOREST'], night: true, hostile: true, max: 1, sprite: 'wolf', drops: [{ id: 'hide', min: 2, max: 2 }] },
     crab: { name: '게', hp: 1, speed: 20, flee: 46, sense: 30, habitat: ['SAND'], max: 4, sprite: 'crab', hand: true, drops: [{ id: 'crab', min: 1, max: 1 }] },
   };
 
@@ -133,7 +148,15 @@
     firewood_rack: { name: '장작 더미', w: 1, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 3, desc: '든든하게 쌓아 둔 장작.' },
     chest: { name: '나무 상자', w: 1, h: 1, where: 'both', kind: 'decor', solid: true, cozy: 3, desc: '캠핑 짐을 넣어 둔 상자.' },
     pet_house: { name: '반려동물 집', w: 1, h: 1, where: 'out', kind: 'decor', solid: true, cozy: 8, desc: '작은 친구의 보금자리.' },
+    // 2차 확장 — kind: trap(덫) smoker(훈제소) hide(사냥 은신처). 상태에 따라 모습이 바뀌는 가구는 core의 G.furnLook(obj) 참고
+    snare: { name: '상자 덫', w: 1, h: 1, where: 'out', kind: 'trap', solid: true, frames: 2, stateFrames: true, cozy: 0, desc: '캠프에서 멀리 놓아 두면 다음 날 작은 동물이 들어와 있어요.' },
+    smokehouse: { name: '훈제소', w: 2, h: 1, where: 'out', kind: 'smoker', solid: true, frames: 2, cozy: 10, desc: '생선과 고기를 넣어 두면 몇 시간 뒤 훈제가 돼요.' },
+    hunting_hide: { name: '사냥 은신처', w: 1, h: 1, where: 'out', kind: 'hide', solid: true, frames: 2, stateFrames: true, cozy: 3, desc: '숨어 있으면 동물들이 알아채지 못해요.' },
+    stone_oven: { name: '돌 화덕', w: 1, h: 1, where: 'out', kind: 'fire', solid: true, light: 60, frames: 4, cozy: 12, desc: '돌을 쌓아 만든 화덕. 요리도 하고 불도 쬐어요.' },
+    swing: { name: '나무 그네', w: 2, h: 1, where: 'out', kind: 'seat', solid: true, cozy: 9, desc: '흔들흔들, 바람 쐬기 좋은 자리.' },
+    log_bench: { name: '통나무 벤치', w: 2, h: 1, where: 'both', kind: 'seat', solid: true, cozy: 6, desc: '둘이 나란히 앉는 긴 의자.' },
     // 실내 가구
+    antler_mount: { name: '사슴뿔 장식', w: 1, h: 1, where: 'in', kind: 'wall', solid: false, cozy: 7, desc: '오두막 벽에 잘 어울려요.' },
     sleeping_bag: { name: '침낭', w: 1, h: 2, where: 'in', kind: 'bed', solid: false, cozy: 2, desc: '오늘 하루를 마무리해요.' },
     bed: { name: '나무 침대', w: 1, h: 2, where: 'in', kind: 'bed', solid: true, cozy: 10, desc: '푹신한 진짜 침대.' },
     rug: { name: '러그', w: 2, h: 2, where: 'in', kind: 'floor', solid: false, cozy: 5, desc: '바닥이 한결 포근해져요.' },
@@ -203,7 +226,14 @@
     R('chest', 'chest', 'camp', { plank: 4, iron: 1 }, { station: 'workbench' }),
     R('string_lights', 'string_lights', 'camp', { rope: 2, shell: 3, iron: 1 }, { station: 'workbench', need: { cozy: 30 } }),
     R('pet_house', 'pet_house', 'camp', { plank: 6, cloth: 1 }, { station: 'workbench', need: { cozy: 40 } }),
+    R('snare', 'snare', 'camp', { branch: 4, rope: 1 }),
+    R('log_bench', 'log_bench', 'camp', { wood: 6 }, { need: { blueprint: 'wood' } }),
+    R('swing', 'swing', 'camp', { plank: 3, rope: 4 }, { station: 'workbench', need: { blueprint: 'wood' } }),
+    R('hunting_hide', 'hunting_hide', 'camp', { branch: 8, fiber: 6, rope: 2 }, { station: 'workbench', need: { blueprint: 'hunt' } }),
+    R('smokehouse', 'smokehouse', 'camp', { plank: 8, stone: 6, iron: 1 }, { station: 'workbench', need: { blueprint: 'smoke' } }),
+    R('stone_oven', 'stone_oven', 'camp', { stone: 14, iron: 1 }, { need: { blueprint: 'stone' } }),
     // 실내 가구
+    R('antler_mount', 'antler_mount', 'furn', { antler: 1, plank: 1 }, { station: 'workbench' }),
     R('stool', 'stool', 'furn', { wood: 2 }),
     R('plant_pot', 'plant_pot', 'furn', { stone: 2, flower: 2 }),
     R('picture', 'picture', 'furn', { branch: 2, flower: 1 }),
@@ -226,12 +256,24 @@
     R('hot_cocoa', 'hot_cocoa', 'cook', { cocoa: 1 }, { station: 'fire' }),
     R('seafood_stew', 'seafood_stew', 'cook', { '@fish': 1, crab: 1, mushroom: 1 }, { station: 'fire', tool: 'pot' }),
   ];
+  /* ───────── 설계도(유리병 편지) ─────────
+   * 섬 끝자락 4곳의 유리병을 주우면 순서대로 하나씩 얻는다. need: {blueprint: id} 인 제작법이 열린다.
+   */
+  G.BLUEPRINTS = [
+    { id: 'hunt', name: '사냥꾼의 쪽지', desc: '풀숲에 숨어 기다리는 법이 적혀 있어요.', unlocks: ['hunting_hide'] },
+    { id: 'smoke', name: '훈제소 설계도', desc: '연기로 음식을 오래 두고 먹는 법.', unlocks: ['smokehouse'] },
+    { id: 'wood', name: '목수의 도안', desc: '그네와 긴 의자를 짜는 법.', unlocks: ['swing', 'log_bench'] },
+    { id: 'stone', name: '돌 쌓는 법', desc: '바람에도 꺼지지 않는 화덕 만들기.', unlocks: ['stone_oven'] },
+  ];
+  /* 훈제: 넣는 것 → 나오는 것, 걸리는 게임 시간(분). '@fish' = 물고기 아무거나 */
+  G.SMOKE = { '@fish': { out: 'smoked_fish', min: 180 }, meat_raw: { out: 'jerky', min: 240 } };
+
   G.TABS = [
     { id: 'tool', name: '도구' }, { id: 'mat', name: '재료' }, { id: 'camp', name: '캠핑용품' }, { id: 'furn', name: '실내 가구' },
   ];
 
   /* ───────── 캠핑 수첩(목표) ─────────
-   * goal.type: stat(누적 통계 key) / have(아이템 보유) / placed(가구 설치) / home(집 단계) / cozy / fishdex(도감 종 수) / affection
+   * goal.type: stat(누적 통계 key) / have(아이템 보유) / placed(가구 설치) / home(집 단계) / cozy / fishdex(도감 종 수) / affection / blueprint(찾은 설계도 수)
    * 통계 key: chop 나무 베기, mine 바위 깨기, forage 채집, fish 낚시, hunt 사냥, cook 요리, craft 제작,
    *          eat 식사, petpet 쓰다듬기, petfeed 먹이 주기, sleep 잠자기, place 가구 놓기, sit 불멍(초)
    */
@@ -253,13 +295,19 @@
     Q('chair', '캠핑 의자 놓기', '천으로 캠핑 의자를 만들어 놓아요.', { type: 'placed', furn: 'camp_chair', n: 1 }),
     Q('bow', '활 만들기', '작업대에서 나무 활을 만들어요.', { type: 'have', item: 'bow', n: 1 }),
     Q('hunt', '첫 사냥', '활로 동물을 사냥해요.', { type: 'stat', key: 'hunt', n: 1 }),
+    Q('trap', '덫 놓기', '상자 덫을 만들어 캠프에서 멀찍이 놓아 두어요.', { type: 'placed', furn: 'snare', n: 1 }),
+    Q('trapget', '덫 확인하기', '하룻밤 지난 뒤 덫을 살펴봐요.', { type: 'stat', key: 'trap', n: 1 }),
     Q('cozy1', '아늑한 캠프', '캠프를 꾸며 아늑함 40을 채워요.', { type: 'cozy', n: 40 }),
     Q('home1', '벨 텐트로 넓히기', '제작의 집 탭에서 텐트를 넓혀요.', { type: 'home', n: 1 }),
+    Q('bottle', '유리병 편지', '섬 끝자락 어딘가에 유리병이 떠밀려 와 있대요.', { type: 'blueprint', n: 1 }),
     Q('dex1', '낚시꾼', '물고기를 5종류 잡아요.', { type: 'fishdex', n: 5 }),
     Q('friend', '단짝', '반려동물과 친밀도 50을 쌓아요.', { type: 'affection', n: 50 }),
+    Q('bottle2', '두 번째 편지', '유리병을 하나 더 찾아요. 섬의 다른 끝을 살펴봐요.', { type: 'blueprint', n: 2 }),
+    Q('smoke', '훈제 만들기', '훈제소를 짓고 생선이나 고기를 훈제해요.', { type: 'stat', key: 'smoke', n: 1 }),
     Q('cozy2', '소문난 캠핑장', '아늑함 110을 채워요.', { type: 'cozy', n: 110 }),
     Q('home2', '통나무 오두막', '진짜 집을 지어요.', { type: 'home', n: 2 }),
-    Q('dex2', '물고기 박사', '물고기 10종류를 모두 잡아요.', { type: 'fishdex', n: 10 }),
+    Q('bottles', '섬의 비밀', '유리병 편지 4개를 모두 찾아요.', { type: 'blueprint', n: 4 }),
+    Q('dex2', '물고기 박사', '물고기 16종류를 모두 잡아요.', { type: 'fishdex', n: 16 }),
     Q('family', '가족', '반려동물과 친밀도 100을 쌓아요.', { type: 'affection', n: 100 }),
   ];
 })();

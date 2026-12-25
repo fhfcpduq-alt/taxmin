@@ -21,7 +21,8 @@
 
   function beginPlay(isNew) {
     const ds = G.readSettings();
-    if (ds) G.state.settings = ds;
+    G.migrate(G.state);
+    if (ds) Object.assign(G.state.settings, ds);
     call(G.world, 'init', G.state);
     call(G.game, 'init', G.state);
     if (G.audio && G.state.settings) call(G.audio, 'setVolume', G.state.settings.sfx, G.state.settings.music);

@@ -194,3 +194,41 @@ render: G.world.render(ctx);  G.game.renderOverlay(ctx);  G.ui.renderOverlay(ctx
 - `G.view.inset = {top, bottom}`(버퍼 px): UI가 화면 가장자리를 가리는 높이. 월드 카메라는 가려지지 않은 영역의 가운데를 본다.
 - 이벤트 `pet:nudge {x, y}`: 월드가 가구 설치로 반려동물을 밀어낼 때.
 - 통계 key 추가: `petfetch`(반려동물이 사냥감을 물어 옴), `petgift`.
+
+## 10. 2차 확장 (야생 생활 요소) — 규칙은 core/data에 이미 구현됨, 섹터는 연결만
+
+규칙 함수는 `js/core.js` 맨 아래 "2차 확장 규칙" 절, 데이터는 `js/data.js`(새 아이템·물고기 6종·동물 3종·가구 7종·설계도·수첩)에 있다. **먼저 읽을 것.**
+테스트 주의: 이 작업 환경에서는 폰트 CDN(cdn.jsdelivr.net)이 막혀 있다. `tools/shot.mjs`는 로컬 폰트로 대체해 주지만, 직접 짠 Playwright 스크립트에서는 `net::ERR_TUNNEL_CONNECTION_FAILED` 2건이 뜰 수 있다 — 무시하거나 shot.mjs처럼 `page.route`로 대체하라.
+
+### 10.1 불과 장작 (`G.fire`)
+- 모닥불·벽난로·돌 화덕(kind 'fire')은 `obj.fuel`(남은 게임 분)이 있어야 탄다. 놓으면 8시간, 나무 +4시간, 나뭇가지 +1시간, 최대 16시간. 장작 더미가 2칸 안이면 절반 속도. 시간 경과에 따른 소모는 core의 `G.time.advance`가 자동 처리.
+- `G.fire.isLit(obj)`, `hours(obj)`, `ratio(obj)`, `add(obj)`→'ok'|'full'|'none', `fuelItem()`, `nearest(radiusTiles, litOnly)`. 이벤트 `fire:out {obj,map}`, `fire:fed {obj, relit}`.
+- 꺼진 불: 빛·불티·요리·불멍 없음. 스프라이트 `f_<id>_out`.
+- 요리 가능 조건(`G.craft.nearStation`)은 core가 켜진 불만 인정.
+
+### 10.2 가구의 상태별 모습 (`G.furnLook(obj)` → `{sprite, frame, lit, smoke}`)
+- **월드는 가구를 그릴 때 `def.sprite` 대신 반드시 `G.furnLook(obj)`를 쓴다.** `frame === null`이면 기존처럼 애니메이션, 숫자면 그 프레임 고정. `lit === false`면 그 가구의 빛·불티·연기를 끈다. `smoke === true`면 굴뚝 연기 파티클.
+- 덫(snare): 프레임 0 빈 덫 / 1 잡힘. 훈제소: 가동 중에만 2프레임 애니메이션. 은신처: 0 비어 있음 / 1 플레이어가 숨어 눈만 보임(`G.game.hiddenIn === obj`).
+
+### 10.3 덫 (`G.traps`) · 훈제소 (`G.smoke`) · 설계도 (`G.blueprints`)
+- 덫: 다음 날 아침 core가 굴림(`obj.catch` = 'rabbit'|'pheasant'|'duck'). 게임플레이: 앞에서 act → 잡혀 있으면 `G.traps.collect(obj)`(아이템 지급·통계 포함), 비어 있으면 안내 토스트.
+- 훈제소: 게임플레이는 `G.target = obj; G.bus.emit('ui:open', 'smoke')`. UI 패널에서 `G.smoke.candidates()`, `put(obj,id)`, `slots(obj)`(각 `{in,out,left,total}`), `ready(obj)`, `take(obj)`. 이벤트 `smoke:change obj`, `smoke:done obj`.
+- 요리도 같은 방식: 게임플레이가 `G.target = 불 obj` 후 `ui:open 'cook'`. UI 요리 패널 머리에 불 남은 시간 막대 + [장작 넣기](`G.fire.add(G.target)`).
+- 설계도: 노드 `bottle`(유리병 편지, `special:'blueprint'`, `respawn:-1` = 다시 안 생김). 게임플레이: 줍기 → `G.world.harvestNode` 후 `G.blueprints.find()`(드롭 없음). 이벤트 `blueprint:found {id,name,desc,unlocks}` → UI 배너. 제작법의 `need.blueprint`는 core가 처리.
+- 월드: 유리병 4개를 섬의 서로 먼 끝자락 4곳(북·동·서쪽 해변 끝, 바위 언덕 안쪽 등 캠프에서 먼 곳, 걸어서 갈 수 있는 곳)에 결정적으로 배치. 한 번 주우면 영구 제거(`state.res`에 영구 표시).
+
+### 10.4 새 동물 (`G.ANIMALS`)
+- deer 사슴(24×24, 겁 많고 빠름), duck 오리(`nearPond`: 연못에서 3칸 안에만 스폰), wolf 늑대(24×16, `night`, `hostile`).
+- 늑대(게임플레이): `G.state.settings.peace`면 아예 안 나옴. 밤(`G.time.darkness() > 0.8`)의 숲에만 1마리. 켜진 불·랜턴 등 빛(light 가구)에서 7칸 안으로는 들어오지 않고, 플레이어가 손 랜턴을 갖고 있으면 4칸 안으로 못 옴. 어둠 속 플레이어를 천천히 따라오다 20px 안에 닿으면: 기력 −15, 토스트 "늑대에 깜짝 놀랐어요! 불빛 곁이 안전해요.", 반려동물이 짖고, 늑대는 달아나 사라짐(재등장 90초 이상 뒤). 물건 손실·기절 없음. 화살 3대면 달아나며 가죽을 남김. 새벽이면 사라짐. 가끔 멀리서 `G.sfx('howl')`.
+- 은신처(kind 'hide'): act로 들어감(`G.game.hiddenIn = obj`, 플레이어는 그리지 않음) → 동물이 플레이어를 감지하지 못하고 평소보다 가까이 어슬렁거림. 숨은 채 `tool`로 활을 쏠 수 있음(가장 가까운 동물 쪽 자동 조준). 이동 입력으로 나옴.
+- 발자국: 사슴·멧돼지·토끼·늑대가 움직이면 약 14px마다 `fx_track`(프레임 0 발바닥 / 1 발굽)을 땅에 남기고 25초에 걸쳐 흐려짐. 드로어블로 `push(-1e9, fn)`(가장 먼저 = 땅 위).
+- 긴 의자(log_bench, swing: 2칸 seat): 바라본 칸 쪽에 앉는다.
+
+### 10.5 새 스프라이트
+- 도트 A: `deer_side` 4f + `deer_idle` 2f (24×24), `duck_side` 4f + `duck_idle` 2f (16×16), `wolf_side` 4f + `wolf_idle` 2f (24×16), `fx_track` 2f (6×6, anchor 'c') — 모두 기존 동물과 같은 규칙(anchor 'bc', 오른쪽을 봄).
+- 도트 B: `f_snare` 2f(16×16~24), `f_smokehouse` 2f(32×40 안팎, 굴뚝), `f_hunting_hide` 2f(16×32 안팎, 풀·나뭇가지 위장), `f_stone_oven` 4f + `f_stone_oven_out` 1f, `f_campfire_out` 1f(재와 타다 남은 장작), `f_fireplace_out` 1f(32폭), `f_swing`(32×40 안팎), `f_log_bench`(32×16~24), `f_antler_mount`(16×16 벽걸이), `bottle`(16×16 anchor 'bc', 코르크 마개 유리병 안에 돌돌 만 종이),
+  아이콘 `i_smoked_fish`, `i_jerky`, `i_antler`, 물고기 `i_rockfish`, `i_puffer`, `i_seabass`, `i_octopus`, `i_trout`, `i_eel`.
+
+### 10.6 UI
+- 훈제 패널('smoke'), 요리 패널의 불 상태·장작 넣기, 설계도 발견 배너, 수첩에 설계도 진행(4칸)과 물고기 도감 16종, 설정에 "평화 모드(늑대가 나오지 않아요)" 토글(`G.state.settings.peace`), 제작 목록에서 설계도 잠금 표시.
+- 효과음 이름 추가: `fuel`(장작 넣기), `howl`(늑대 울음, 멀리서 작게), `quack`, `trap`.

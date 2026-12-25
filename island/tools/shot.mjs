@@ -22,6 +22,8 @@ const page = await ctx.newPage();
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`[${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message + '\n' + (e.stack || '')));
+// 폰트 CDN은 이 작업 환경에서 막혀 있으므로 로컬 fonts/ 로 대신 응답한다
+await page.route('**/cdn.jsdelivr.net/**', (r) => { const f = path.join(root, 'fonts', path.basename(new URL(r.request().url()).pathname)); r.fulfill({ path: f, contentType: 'font/woff2' }).catch(() => r.abort()); });
 await page.goto(pathToFileURL(path.join(root, opt('page', 'index.html'))).href);
 await page.waitForTimeout(400);
 const js = opt('js', null);

@@ -299,7 +299,8 @@
       stats: {}, // 누적 통계 (G.stat 로 올림)
       quests: {}, // 완료한 수첩 항목 { id: true }
       fishdex: {}, // { fishId: {n: 마릿수, best: 최대 cm} }
-      settings: G.readSettings() || { sfx: 0.8, music: 0.6 },
+      blueprints: {}, // 찾은 설계도 { id: true }
+      settings: Object.assign({ sfx: 0.8, music: 0.6, peace: false }, G.readSettings() || {}), // peace: 평화 모드(늑대 없음)
       savedAt: 0,
     };
   };
@@ -339,13 +340,14 @@
     try { raw = localStorage.getItem(G.SAVE_KEY); } catch (e) { /* 저장소 사용 불가 */ }
     for (const r of [raw, memSave]) {
       if (!r) continue;
-      try { const s = JSON.parse(r); if (validSave(s)) return s; } catch (e) { /* 깨진 저장 */ }
+      try { const s = JSON.parse(r); if (validSave(s)) return G.migrate(s); } catch (e) { /* 깨진 저장 */ }
     }
     return null;
   };
   /** 다른 곳(클라우드 등)에서 가져온 저장을 이 기기의 저장으로 받아들임 (진행 중인 G.state는 건드리지 않음) */
   G.adoptSave = function (s) {
     if (!validSave(s)) return false;
+    G.migrate(s);
     const json = JSON.stringify(s);
     memSave = json;
     try { localStorage.setItem(G.SAVE_KEY, json); } catch (e) { /* 무시 */ }
@@ -442,25 +444,30 @@
       if (r.need.cozy && G.cozy() < r.need.cozy) return false;
       if (r.need.home != null && G.state.home.tier < r.need.home) return false;
       if (r.need.quest && !G.state.quests[r.need.quest]) return false;
+      if (r.need.blueprint && !G.state.blueprints[r.need.blueprint]) return false;
       return true;
     },
-    /** 작업대/모닥불 근처인가. station 없으면 true */
+    /** 작업대/불 근처인가. station 없으면 true. 'fire'는 불이 켜진 모닥불·벽난로·화덕만 */
     nearStation(r) {
       if (!r.station) return true;
+      if (r.station === 'fire') return !!G.fire.nearest(4.5, true);
       if (!G.world || !G.world.nearFurn) return false;
       const p = G.state.player;
-      const ids = r.station === 'fire' ? ['campfire', 'fireplace'] : [r.station];
-      return ids.some((id) => G.world.nearFurn(id, p.x, p.y, 4.5));
+      return G.world.nearFurn(r.station, p.x, p.y, 4.5);
     },
     /** 만들 수 없는 이유(문자열) 또는 null */
     why(r) {
       if (!G.craft.unlocked(r)) {
-        if (r.need.cozy) return '아늑함 ' + r.need.cozy + ' 필요';
-        if (r.need.home != null) return G.HOMES[r.need.home].name + ' 필요';
+        if (r.need.cozy && G.cozy() < r.need.cozy) return '아늑함 ' + r.need.cozy + ' 필요';
+        if (r.need.home != null && G.state.home.tier < r.need.home) return G.HOMES[r.need.home].name + ' 필요';
+        if (r.need.blueprint) return '설계도가 필요해요 (섬 어딘가의 유리병 편지)';
         return '아직 만들 수 없어요';
       }
       if (r.tool && !G.inv.has(r.tool)) return G.ITEMS[r.tool].name + ' 필요';
-      if (!G.craft.nearStation(r)) return (r.station === 'fire' ? '모닥불' : G.FURN[r.station].name) + ' 근처에서 만들 수 있어요';
+      if (!G.craft.nearStation(r)) {
+        if (r.station === 'fire') return G.fire.nearest(4.5, false) ? '불이 꺼져 있어요. 장작을 넣어 주세요' : '모닥불 근처에서 만들 수 있어요';
+        return G.FURN[r.station].name + ' 근처에서 만들 수 있어요';
+      }
       if (!G.inv.hasAll(r.cost)) return '재료가 부족해요';
       return null;
     },
@@ -541,6 +548,7 @@
       else if (g.type === 'cozy') cur = G.cozy();
       else if (g.type === 'fishdex') cur = Object.keys(s.fishdex).length;
       else if (g.type === 'affection') cur = s.pet.affection;
+      else if (g.type === 'blueprint') cur = Object.keys(s.blueprints || {}).length;
       const max = g.n || 1;
       return { cur: Math.min(cur, max), max };
     },
@@ -612,6 +620,8 @@
       const t = G.state.time;
       const before = t.minutes;
       t.minutes += realDt * G.time.RATE;
+      G.fire.burn(realDt * G.time.RATE);
+      G.smoke.tick(realDt * G.time.RATE);
       if (t.minutes >= 1440) t.minutes -= 1440;
       const lateBefore = before >= 120 && before < 300;
       const lateNow = t.minutes >= 120 && t.minutes < 300;
@@ -627,10 +637,235 @@
       t.weather = r < 0.6 ? 'clear' : r < 0.82 ? 'cloudy' : 'rain';
       if (t.day <= 2) t.weather = 'clear';
       G.state.pet.pettedToday = 0;
+      G.fire.burn(120); // 자는 동안 불은 2시간어치만 탄다
+      G.smoke.tick(600);
+      G.traps.roll();
       G.bus.emit('day:new', { day: t.day, weather: t.weather });
       G.quests.check();
     },
   };
+
+
+  /* ═════════ 2차 확장 규칙: 불(장작) · 덫 · 훈제소 · 설계도 ═════════ */
+
+  /** 게임플레이가 `ui:open` 을 보내기 직전에 "지금 다루는 가구(obj)"를 넣어 둔다 (요리: 불, 훈제: 훈제소) */
+  G.target = null;
+  /** 놓인 가구 전부 순회 fn(obj, mapId) */
+  G.eachPlaced = function (fn) {
+    if (!G.state) return;
+    for (const m of ['island', 'home']) for (const o of (G.state.placed[m] || [])) fn(o, m);
+  };
+  /** 드롭 표를 굴려 [{id, n}] */
+  G.rollDrops = function (drops) {
+    const out = [];
+    for (const d of drops || []) {
+      if (d.p != null && Math.random() > d.p) continue;
+      const n = U.randi(d.min, d.max);
+      if (n > 0) out.push({ id: d.id, n });
+    }
+    return out;
+  };
+  /** 옛 저장에 새 필드를 채운다 */
+  G.migrate = function (s) {
+    if (!s.blueprints) s.blueprints = {};
+    if (!s.settings) s.settings = { sfx: 0.8, music: 0.6 };
+    if (s.settings.peace == null) s.settings.peace = false;
+    for (const m of ['island', 'home']) {
+      for (const o of (s.placed[m] || [])) {
+        const d = G.FURN[o.id];
+        if (!d) continue;
+        if (d.kind === 'fire' && typeof o.fuel !== 'number') o.fuel = 8 * 60;
+        if (d.kind === 'smoker' && !Array.isArray(o.slots)) o.slots = [];
+        if (d.kind === 'trap' && o.catch === undefined) o.catch = null;
+      }
+    }
+    return s;
+  };
+
+  /* ───── 불: 모닥불·벽난로·돌 화덕은 장작이 있어야 탄다 ─────
+   * obj.fuel = 남은 불 시간(게임 분). 놓을 때 8시간. 나무 1개 = 4시간, 나뭇가지 1개 = 1시간, 최대 16시간.
+   * 장작 더미(firewood_rack)가 2칸 안에 있으면 절반 속도로 탄다.
+   * 꺼진 불: 빛·요리·불멍 불가. 스프라이트는 f_<id>_out.
+   */
+  G.fire = {
+    MAX: 16 * 60, START: 8 * 60, FUEL: { wood: 240, branch: 60 },
+    isFire(o) { const d = o && G.FURN[o.id]; return !!d && d.kind === 'fire'; },
+    isLit(o) { return G.fire.isFire(o) && (typeof o.fuel !== 'number' || o.fuel > 0); },
+    /** 남은 시간(시간 단위, 소수) */
+    hours(o) { return Math.max(0, typeof o.fuel === 'number' ? o.fuel : G.fire.START) / 60; },
+    /** 0..1 */
+    ratio(o) { return U.clamp(G.fire.hours(o) * 60 / G.fire.MAX, 0, 1); },
+    /** 지금 넣을 수 있는 땔감 아이템 id (나무 우선) 또는 null */
+    fuelItem() { return G.inv.has('wood') ? 'wood' : G.inv.has('branch') ? 'branch' : null; },
+    /** 장작 넣기. 반환: 'ok' | 'full' | 'none' */
+    add(o) {
+      if (!G.fire.isFire(o)) return 'none';
+      if (typeof o.fuel !== 'number') o.fuel = G.fire.START;
+      if (o.fuel > G.fire.MAX - 30) return 'full';
+      const id = G.fire.fuelItem();
+      if (!id) return 'none';
+      const was = o.fuel > 0;
+      G.inv.remove(id, 1);
+      o.fuel = Math.min(G.fire.MAX, Math.max(0, o.fuel) + G.fire.FUEL[id]);
+      G.stat('fuel');
+      G.sfx('fuel');
+      G.bus.emit('fire:fed', { obj: o, relit: !was });
+      return 'ok';
+    },
+    burn(minutes) {
+      if (!G.state || !(minutes > 0)) return;
+      for (const m of ['island', 'home']) {
+        const list = G.state.placed[m] || [];
+        let racks = null;
+        for (const o of list) {
+          if (!G.fire.isFire(o)) continue;
+          if (typeof o.fuel !== 'number') o.fuel = G.fire.START;
+          if (o.fuel <= 0) continue;
+          if (!racks) racks = list.filter((r) => r.id === 'firewood_rack');
+          const d = G.FURN[o.id];
+          const near = racks.some((r) => r.tx >= o.tx - 2 && r.tx <= o.tx + d.w + 1 && r.ty >= o.ty - 2 && r.ty <= o.ty + d.h + 1);
+          o.fuel -= minutes * (near ? 0.5 : 1);
+          if (o.fuel <= 0) { o.fuel = 0; G.bus.emit('fire:out', { obj: o, map: m }); }
+        }
+      }
+    },
+    /** 플레이어가 있는 맵에서 반경(칸) 안의 가장 가까운 불. litOnly면 켜진 불만 */
+    nearest(radiusTiles, litOnly) {
+      if (!G.state) return null;
+      const p = G.state.player;
+      if (p.x == null) return null;
+      let best = null, bd = (radiusTiles || 4.5) * 16;
+      for (const o of (G.state.placed[p.map] || [])) {
+        if (!G.fire.isFire(o) || (litOnly && !G.fire.isLit(o))) continue;
+        const d = G.FURN[o.id];
+        const dist = Math.hypot((o.tx + d.w / 2) * 16 - p.x, (o.ty + d.h / 2) * 16 - (p.y - 6));
+        if (dist <= bd) { bd = dist; best = o; }
+      }
+      return best;
+    },
+  };
+
+  /* ───── 덫: 다음 날 아침 작은 동물이 들어와 있다 ─────
+   * obj.catch = null | 'rabbit' | 'pheasant' | 'duck'. 캠프(문)에서 8칸 이상 떨어져야 잘 잡힌다.
+   */
+  G.traps = {
+    roll() {
+      const h = G.state.home;
+      for (const o of (G.state.placed.island || [])) {
+        const d = G.FURN[o.id];
+        if (!d || d.kind !== 'trap' || o.catch) continue;
+        const far = h.tx == null || Math.hypot(o.tx - h.tx, o.ty - h.ty) >= 8;
+        if (Math.random() < (far ? 0.6 : 0.15)) {
+          const r = Math.random();
+          o.catch = r < 0.55 ? 'rabbit' : r < 0.85 ? 'pheasant' : 'duck';
+        }
+      }
+    },
+    /** 덫 살펴보기. 반환: 얻은 것 [{id,n}] (비어 있으면 null) */
+    collect(o) {
+      if (!o || !o.catch) return null;
+      const a = G.ANIMALS[o.catch];
+      const got = G.rollDrops(a ? a.drops : []);
+      o.catch = null;
+      for (const g of got) G.inv.add(g.id, g.n);
+      G.stat('trap');
+      G.sfx('pickup');
+      return got;
+    },
+  };
+
+  /* ───── 훈제소: obj.slots = [{in, out, left(분), total}] 최대 4칸 ───── */
+  G.smoke = {
+    SLOTS: 4,
+    slots(o) { return o.slots || (o.slots = []); },
+    /** 이 아이템을 훈제할 수 있나 → 규칙 {out, min} 또는 null */
+    rule(itemId) {
+      const d = G.ITEMS[itemId];
+      if (!d) return null;
+      if (d.cat === 'fish') return G.SMOKE['@fish'];
+      return G.SMOKE[itemId] || null;
+    },
+    /** 가방에서 훈제할 수 있는 것 [{id, n, def}] */
+    candidates() { return G.inv.list().filter((it) => !!G.smoke.rule(it.id)); },
+    put(o, itemId) {
+      const rule = G.smoke.rule(itemId);
+      const sl = G.smoke.slots(o);
+      if (!rule || sl.length >= G.smoke.SLOTS || !G.inv.has(itemId)) return false;
+      G.inv.remove(itemId, 1);
+      sl.push({ in: itemId, out: rule.out, left: rule.min, total: rule.min });
+      G.sfx('cook');
+      G.bus.emit('smoke:change', o);
+      return true;
+    },
+    ready(o) { return G.smoke.slots(o).filter((s) => s.left <= 0).length; },
+    active(o) { return G.smoke.slots(o).some((s) => s.left > 0); },
+    /** 다 된 것 꺼내기. 반환: 꺼낸 개수 */
+    take(o) {
+      const sl = G.smoke.slots(o);
+      let n = 0;
+      for (let i = sl.length - 1; i >= 0; i--) {
+        if (sl[i].left <= 0) { G.inv.add(sl[i].out, 1); sl.splice(i, 1); n++; G.stat('smoke'); }
+      }
+      if (n) { G.sfx('pickup'); G.bus.emit('smoke:change', o); }
+      return n;
+    },
+    tick(minutes) {
+      if (!G.state || !(minutes > 0)) return;
+      for (const o of (G.state.placed.island || [])) {
+        if (!o.slots || !o.slots.length) continue;
+        let done = false;
+        for (const s of o.slots) {
+          if (s.left > 0) { s.left -= minutes; if (s.left <= 0) { s.left = 0; done = true; } }
+        }
+        if (done) G.bus.emit('smoke:done', o);
+      }
+    },
+  };
+
+  /* ───── 설계도(유리병 편지) ───── */
+  G.blueprints = {
+    count() { return Object.keys(G.state.blueprints || {}).length; },
+    has(id) { return !!(G.state.blueprints && G.state.blueprints[id]); },
+    /** 유리병을 주웠을 때. 다음 설계도를 얻고 반환(다 모았으면 null) */
+    find() {
+      const b = (G.BLUEPRINTS || []).find((x) => !G.state.blueprints[x.id]);
+      if (!b) return null;
+      G.state.blueprints[b.id] = true;
+      G.stat('blueprint');
+      G.sfx('quest');
+      G.bus.emit('blueprint:found', b);
+      return b;
+    },
+  };
+
+  /** 가구의 지금 모습: {sprite, frame(null이면 애니메이션), lit(빛·불티 여부), smoke(연기 파티클)} — 월드가 그릴 때 쓴다 */
+  G.furnLook = function (o) {
+    const d = G.FURN[o.id];
+    if (!d) return { sprite: 'f_' + o.id, frame: 0, lit: false, smoke: false };
+    if (d.kind === 'fire') {
+      const lit = G.fire.isLit(o);
+      return { sprite: lit ? d.sprite : d.sprite + '_out', frame: lit ? null : 0, lit, smoke: false };
+    }
+    if (d.kind === 'trap') return { sprite: d.sprite, frame: o.catch ? 1 : 0, lit: true, smoke: false };
+    if (d.kind === 'smoker') { const a = G.smoke.active(o); return { sprite: d.sprite, frame: a ? null : 0, lit: true, smoke: a }; }
+    if (d.kind === 'hide') return { sprite: d.sprite, frame: G.game && G.game.hiddenIn === o ? 1 : 0, lit: true, smoke: false };
+    return { sprite: d.sprite, frame: null, lit: true, smoke: false };
+  };
+
+  // 놓을 때 상태 필드 초기화 / 거둘 때 안에 든 것 돌려주기
+  G.bus.on('placed', (o) => {
+    const d = o && G.FURN[o.id];
+    if (!d) return;
+    if (d.kind === 'fire') o.fuel = G.fire.START;
+    if (d.kind === 'smoker') o.slots = [];
+    if (d.kind === 'trap') o.catch = null;
+  });
+  G.bus.on('unplaced', (o) => {
+    const d = o && G.FURN[o.id];
+    if (!d) return;
+    if (d.kind === 'smoker' && o.slots) { for (const s of o.slots) G.inv.add(s.left <= 0 ? s.out : s.in, 1); o.slots = []; }
+    if (d.kind === 'trap' && o.catch) G.traps.collect(o);
+  });
 
   /* 디버그 훅 (검수/자동 테스트용) */
   G.debug = {};
