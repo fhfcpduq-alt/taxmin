@@ -15,7 +15,7 @@
 사용법:
     pip install fonttools uharfbuzz skia-pathops
     ./fetch_fonts.sh
-    python build_logos.py            # assets/logo-candidates/ 에 SVG 생성
+    python build_logos.py            # assets/logo-candidates/hangul/ 에 SVG 생성
     python build_logos.py --png      # PNG까지(Playwright가 설치된 node 필요)
     python build_logos.py --white    # 어두운 바탕에 쓸 흰색 판(-white)도 같이 만든다
 
@@ -23,15 +23,14 @@
 """
 import math
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from logolib import (arc_points, both, bounds, circle, contours, font, frame, minus, move, num, path_d,  # noqa: E402
-                     poly, rect, ring, rotate, scale, stroke, text, union)
+from logolib import (arc_points, both, bounds, circle, contours, fit_tile, font, frame, minus, move,  # noqa: E402
+                     poly, rect, ring, rotate, stroke, text, to_svg, union, write_files)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'assets', 'logo-candidates'))
+OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'assets', 'logo-candidates', 'hangul'))
 
 BLACK = '#000000'
 WHITE = '#FFFFFF'
@@ -192,29 +191,6 @@ def wordmark(swaps=None):
     return union(*out)
 
 
-def icon(mark, tile=1000.0, room=0.56):
-    """프로필 사진용 정사각형: 흰 바탕 한가운데에 '민' 한 글자. room = 바탕 한 변 대비 글자가 차지하는 최대 비율."""
-    l, t, r, b = bounds(mark)
-    k = tile * room / max(r - l, b - t)
-    return move(scale(mark, k), tile / 2 - (l + r) / 2 * k, tile / 2 - (t + b) / 2 * k)
-
-
-def to_svg(shape, fill, title, height=240.0, pad_ratio=0.1, tile=None):
-    """윤곽선 → SVG 문자열. tile이 있으면 그 크기의 흰 정사각형 바탕을 깔고, 없으면 배경은 투명."""
-    if tile:
-        vb, back = (0.0, 0.0, tile, tile), f'<rect width="{num(tile)}" height="{num(tile)}" fill="{WHITE}"/>'
-    else:
-        l, t, r, b = bounds(shape)
-        pad = (b - t) * pad_ratio
-        vb, back = (l - pad, t - pad, (r - l) + 2 * pad, (b - t) + 2 * pad), ''
-    return '\n'.join([
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{" ".join(num(v) for v in vb)}" '
-        f'width="{num(height * vb[2] / vb[3])}" height="{num(height)}" role="img" aria-label="{title}">',
-        f'<title>{title}</title>',
-        f'{back}<path fill="{fill}" fill-rule="evenodd" d="{path_d(shape)}"/>',
-        '</svg>'])
-
-
 def catalog(white=False):
     """(폴더, 파일 이름, SVG 문자열, PNG 가로 픽셀) 목록."""
     jobs = []
@@ -227,23 +203,13 @@ def catalog(white=False):
         if list(swaps) == ['민']:                                   # '민' 한 곳만 바꾼 시안에만 한 글자 마크가 있다
             mark = swaps['민']()[0]
             jobs.append((folder, f'{slug}-mark', to_svg(mark, BLACK, f'{title} 마크'), 1024))
-            jobs.append((folder, f'{slug}-icon', to_svg(icon(mark), BLACK, f'{title} 아이콘', height=512.0, tile=1000.0), 1024))
+            jobs.append((folder, f'{slug}-icon', to_svg(fit_tile(mark), BLACK, f'{title} 아이콘', height=512.0, tile=1000.0), 1024))
     return jobs
 
 
 def build(png=False, white=False):
     check_font()
-    renders = []
-    for folder, name, svg, png_w in catalog(white):
-        os.makedirs(os.path.join(OUT, folder, 'png'), exist_ok=True)
-        svg_path = os.path.join(OUT, folder, f'{name}.svg')
-        with open(svg_path, 'w', encoding='utf-8') as fh:
-            fh.write(svg + '\n')
-        renders += [svg_path, os.path.join(OUT, folder, 'png', f'{name}.png'), str(png_w)]
-        print('svg', os.path.relpath(svg_path, OUT))
-    if png:
-        subprocess.run(['node', os.path.join(HERE, 'render_png.cjs')] + renders, check=True)
-        print('png', len(renders) // 3, 'files')
+    write_files(OUT, catalog(white), png)
 
 
 if __name__ == '__main__':

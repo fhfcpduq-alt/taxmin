@@ -12,7 +12,7 @@ import os
 import uharfbuzz as hb
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
-from pathops import LineCap, LineJoin, Path, PathOp, PathPen, op
+from pathops import LineCap, LineJoin, Path, PathOp, PathPen, PathVerb, op
 
 FONT_DIR = os.environ.get('LOGO_FONT_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts'))
 _fonts = {}
@@ -21,6 +21,7 @@ _fonts = {}
 class Font:
     def __init__(self, file):
         tt = TTFont(os.path.join(FONT_DIR, file))
+        tt.flavor = None                      # WOFF로 받은 글꼴은 포장을 벗겨야 HarfBuzz가 읽는다
         self.tt = tt
         self.upm = tt['head'].unitsPerEm
         self.gs = tt.getGlyphSet()
@@ -144,6 +145,16 @@ def arc_points(cx, cy, r, a0, a1, n=48):
              cy + r * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
 
 
+def bezier_points(p0, p1, p2, p3, n=40):
+    """3차 베지어 곡선 위의 점들(p0 → p3, 조절점 p1·p2)."""
+    out = []
+    for i in range(n + 1):
+        t = i / n
+        a, b, c, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3
+        out.append((a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]))
+    return out
+
+
 def union(*paths):
     r = None
     for q in paths:
@@ -194,23 +205,59 @@ def num(v):
 
 
 def path_d(p):
+    """Path → SVG path의 d 값. 3차 곡선(OTF)과 2차 곡선(트루타입) 모두 그대로 적는다."""
     out = []
-    for verb, pts in p.segments:
-        if verb == 'moveTo':
+    for verb, pts in p:
+        if verb == PathVerb.MOVE:
             out.append('M' + ' '.join(num(c) for c in pts[0]))
-        elif verb == 'lineTo':
+        elif verb == PathVerb.LINE:
             out.append('L' + ' '.join(num(c) for c in pts[0]))
-        elif verb == 'curveTo':
+        elif verb == PathVerb.QUAD:
+            out.append('Q' + ' '.join(num(c) for pt in pts for c in pt))
+        elif verb == PathVerb.CUBIC:
             out.append('C' + ' '.join(num(c) for pt in pts for c in pt))
-        elif verb == 'qCurveTo':
-            ctrl, end = list(pts[:-1]), pts[-1]
-            for i, cpt in enumerate(ctrl):
-                if i < len(ctrl) - 1:
-                    nxt = ctrl[i + 1]
-                    to = ((cpt[0] + nxt[0]) / 2, (cpt[1] + nxt[1]) / 2)
-                else:
-                    to = end
-                out.append('Q' + ' '.join(num(c) for pt in (cpt, to) for c in pt))
-        elif verb == 'closePath':
+        elif verb == PathVerb.CLOSE:
             out.append('Z')
+        else:
+            raise ValueError(f'SVG로 옮길 수 없는 선분: {verb}')
     return ''.join(out)
+
+
+def to_svg(shape_, fill, title, height=240.0, pad_ratio=0.1, tile=None, tile_fill='#FFFFFF'):
+    """윤곽선 → SVG 문자열. tile이 있으면 그 크기의 정사각형 바탕을 깔고, 없으면 배경은 투명."""
+    if tile:
+        vb, back = (0.0, 0.0, tile, tile), f'<rect width="{num(tile)}" height="{num(tile)}" fill="{tile_fill}"/>'
+    else:
+        l, t, r, b = bounds(shape_)
+        pad = (b - t) * pad_ratio
+        vb, back = (l - pad, t - pad, (r - l) + 2 * pad, (b - t) + 2 * pad), ''
+    return '\n'.join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{" ".join(num(v) for v in vb)}" '
+        f'width="{num(height * vb[2] / vb[3])}" height="{num(height)}" role="img" aria-label="{title}">',
+        f'<title>{title}</title>',
+        f'{back}<path fill="{fill}" fill-rule="evenodd" d="{path_d(shape_)}"/>',
+        '</svg>'])
+
+
+def fit_tile(mark, tile=1000.0, room=0.56):
+    """정사각형 바탕 한가운데에 맞춰 넣는다. room = 바탕 한 변 대비 그림이 차지하는 최대 비율."""
+    l, t, r, b = bounds(mark)
+    k = tile * room / max(r - l, b - t)
+    return move(scale(mark, k), tile / 2 - (l + r) / 2 * k, tile / 2 - (t + b) / 2 * k)
+
+
+def write_files(out_dir, jobs, png=False):
+    """jobs = [(폴더, 파일 이름, SVG 문자열, PNG 가로 픽셀)] 을 out_dir 아래에 쓴다. png=True면 PNG도 만든다."""
+    import subprocess
+    renders = []
+    for folder, name, svg, png_w in jobs:
+        os.makedirs(os.path.join(out_dir, folder, 'png'), exist_ok=True)
+        svg_path = os.path.join(out_dir, folder, f'{name}.svg')
+        with open(svg_path, 'w', encoding='utf-8') as fh:
+            fh.write(svg + '\n')
+        renders += [svg_path, os.path.join(out_dir, folder, 'png', f'{name}.png'), str(png_w)]
+        print('svg', os.path.relpath(svg_path, out_dir))
+    if png:
+        here = os.path.dirname(os.path.abspath(__file__))
+        subprocess.run(['node', os.path.join(here, 'render_png.cjs')] + renders, check=True)
+        print('png', len(renders) // 3, 'files')
