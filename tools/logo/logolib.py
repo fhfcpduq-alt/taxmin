@@ -96,6 +96,10 @@ def poly(pts):
     return p
 
 
+def rect(l, t, r, b):
+    return poly([(l, t), (r, t), (r, b), (l, b)])
+
+
 def rrect(x, y, w, h, r):
     k = KAPPA * r
     p = Path()
@@ -119,7 +123,7 @@ def stroke(pts, width):
     for q in pts[1:]:
         p.lineTo(*q)
     p.stroke(width, LineCap.BUTT_CAP, LineJoin.MITER_JOIN, 10.0)
-    return p
+    return clean(p)                                # 꺾이는 곳에서 겹친 면을 하나로(겹치면 구멍처럼 보인다)
 
 
 def union(*paths):
@@ -163,44 +167,6 @@ def contours(p):
         q.addPath(c)
         out.append(q)
     return out
-
-
-# ---------------- 가위 ----------------
-def scissors(H, a, b, R, r, wp, wn, tw, pv=0.0, os_=0.0, flip=False):
-    """벌린 가위. 가운데 x=0, 고리 바닥 y=0, 날 끝선 y=-H.
-
-    a: 날 끝선에서 팔 중심선의 x       b: 손잡이 고리 중심의 x
-    R, r: 고리 바깥/구멍 반지름        wp: 축(교차점)에서의 팔 굵기
-    wn: 고리 쪽 목 굵기                tw: 날 끝의 평평한 폭
-    pv: 축 나사 구멍 반지름            os_: 고리가 바닥선 아래로 넘치는 양
-    flip: 위아래 뒤집기(고리가 위, 날이 아래)
-    """
-    parts, holes, piv = [], [], None
-    for sgn in (1, -1):
-        c0 = (-sgn * b, -R + os_)
-        ux, uy = sgn * a - c0[0], -H - c0[1]
-        ln = math.hypot(ux, uy)
-        ux, uy = ux / ln, uy / ln
-        piv = (0.0, c0[1] + uy * (-c0[0] / ux))
-        nx, ny = uy, -ux
-        if ny > 0:
-            nx, ny = -nx, -ny                      # 안쪽(자르는 쪽) 법선
-        pin = (piv[0] + nx * wp / 2, piv[1] + ny * wp / 2)
-        pout = (piv[0] - nx * wp / 2, piv[1] - ny * wp / 2)
-        tip_in = (pin[0] + ux * ((-H - pin[1]) / uy), -H)
-        tip_out = (tip_in[0] + sgn * tw, -H)
-        nin = (c0[0] + nx * wn / 2, c0[1] + ny * wn / 2)
-        nout = (c0[0] - nx * wn / 2, c0[1] - ny * wn / 2)
-        parts += [poly([tip_in, tip_out, pout, nout, nin, pin]), circle(c0[0], c0[1], R)]
-        holes.append(circle(c0[0], c0[1], r))
-    g = union(*parts)
-    for h in holes:
-        g = minus(g, h)
-    if pv > 0:
-        g = minus(g, circle(piv[0], piv[1], pv))
-    if flip:
-        g = g.transform(1, 0, 0, -1, 0, -H)
-    return g
 
 
 # ---------------- SVG ----------------
