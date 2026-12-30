@@ -1,16 +1,38 @@
 # 세무회계 민 로고 시안
 
-글자 **한 곳을 그림으로** 바꿔서, 글자만으로 뜻을 보여 주는 방식으로 만든 시안입니다.
 글자색은 모두 **검은색(`#000000`) 한 가지**입니다. **채택된 시안은 아직 없습니다.**
 
 | 폴더 | 내용 | 한눈에 보기 |
 |---|---|---|
-| [`hangul/`](hangul) | 한글 '세무회계 민' 8종 | [`hangul/overview.png`](hangul/overview.png) |
-| [`english/`](english) | 영문 'taxmin' 8종 | [`english/overview.png`](english/overview.png) |
+| [`wordmark/`](wordmark) | **글자 로고 3종** — 그림 없이 얇은 글자에 작은 변화 한 곳 (가장 최근) | [`wordmark/overview.png`](wordmark/overview.png) |
+| [`hangul/`](hangul) | 한글 그림 글자 8종 — 글자 한 곳을 그림으로 (이전 시안) | [`hangul/overview.png`](hangul/overview.png) |
+| [`english/`](english) | 영문 'taxmin' 그림 글자 8종 (이전 시안) | [`english/overview.png`](english/overview.png) |
 
+그림 글자 시안(`hangul/`, `english/`)은 글자 한 곳을 그림으로 바꿔 뜻을 보여 주는 방식이었는데,
+장난스럽고 투박하며 차갑다는 의견이 있어 그림을 모두 빼고 다시 만든 것이 `wordmark/`입니다.
 영문 이름은 따로 정해진 것이 없어 누리집 주소 `taxmin`을 그대로 썼습니다.
 
-## 한글 8종 (`hangul/`)
+## 글자 로고 3종 (`wordmark/`)
+
+'민'은 대표 세무사의 성이라, '민' 한 글자를 주인공으로 삼았습니다.
+세 시안 모두 '세무회계'는 가늘게(Light), '민'은 한 단계 굵게(Regular) 써서 이름이 먼저 읽힙니다.
+
+| 번호 | 이름 | 바꾼 곳 | 담은 뜻 | 글꼴 | 폴더 |
+|---|---|---|---|---|---|
+| 01 | 곧은 민 | '민'의 ㅣ를 위로 조금 더 | 곧고 바르게 | Pretendard (고딕) | `01-tall` |
+| 02 | 도장 민 | 이름 뒤에 작은 네모 하나 | 이름을 걸고 찍는 도장이자 마침표 | Noto Serif KR (명조) | `02-seal` |
+| 03 | 두 줄 민 | '민' 아래에 장부 마감의 두 줄 | 끝까지 맞춘 숫자 | Pretendard (고딕) | `03-double` |
+
+| 이름 끝 | 모습 |
+|---|---|
+| `-logo` | '세무회계 민' 한 줄 |
+| `-stack` | 위에 작은 '세무회계', 아래에 큰 '민' (두 줄) |
+| `-mark` | 바꾼 '민' 한 글자만 |
+| `-icon` | 흰 정사각형 안의 '민' (프로필 사진용) |
+
+시안 보드에서는 로고 뒤 바탕을 따뜻한 흰색(`#FAF8F3`)으로 두었습니다. 파일 자체는 배경이 투명합니다(아이콘만 흰 바탕).
+
+## 한글 그림 글자 8종 (`hangul/`) — 이전 시안
 
 | 번호 | 이름 | 바꾼 곳 | 담은 뜻 | 폴더 |
 |---|---|---|---|---|
@@ -29,7 +51,7 @@
 | `-mark` | '민' 한 글자만 (배경 투명) | 그림이 '민'에 들어간 02·03·05·07 |
 | `-icon` | 흰 정사각형 안의 '민' (프로필 사진용) | 02·03·05·07 |
 
-## 영문 8종 (`english/`)
+## 영문 그림 글자 8종 (`english/`) — 이전 시안
 
 | 번호 | 이름 | 바꾼 곳 | 담은 뜻 | 폴더 |
 |---|---|---|---|---|
@@ -52,7 +74,7 @@
 ## 파일 형식
 
 - `*.svg` — 인쇄물·간판처럼 크게 쓸 때. 아무리 키워도 깨지지 않습니다.
-- `png/*.png` — 문서·SNS에 바로 넣을 때. 한 줄 로고는 가로 2400px, 두 줄은 가로 1600px, 마크·아이콘은 약 1024px입니다.
+- `png/*.png` — 문서·SNS에 바로 넣을 때. 한 줄 로고는 가로 2400px, 두 줄은 가로 1400~1600px, 마크·아이콘은 약 1024px입니다.
 - 아이콘을 뺀 나머지는 배경이 투명합니다. 글자가 검은색이라 **어두운 바탕에 올리면 보이지 않습니다.**
   어두운 바탕용 흰색 판이 필요하면 아래 "다시 만들기"의 `--white`로 만들 수 있습니다.
 
@@ -61,6 +83,12 @@
 - **시안 단계입니다.** 비슷한 상표가 이미 등록돼 있는지(상표 검색)는 확인하지 않았습니다.
   확정 전에 키프리스(kipris.or.kr) 검색이나 변리사 확인이 필요합니다.
 - 화면에서만 확인했습니다. 인쇄·간판·도장으로 만들어 보는 확인은 하지 않았습니다.
+- 글자 로고 3종(`wordmark/`)은 글꼴의 모양에 크게 기대고 있습니다. 같은 글꼴을 쓰는 다른 상호와 인상이 비슷해 보일 수 있고,
+  디자이너가 글자 모양을 손으로 다듬은 로고만큼 고유하지는 않습니다.
+  - 01(곧은 민): 가로 70px(화면 1배)까지 줄여도 올라간 획이 남습니다. 셋 중 작은 크기에 가장 강합니다.
+  - 02(도장 민): 네모가 처음에는 도장보다 **마침표**로 읽힙니다. 명조의 가는 가로획 때문에 작게 쓰거나 인쇄할 때 셋 중 가장 약합니다.
+  - 03(두 줄 민): 가로 140px(화면 1배)에서 두 줄이 겨우 구분되고, 100px 아래에서는 한 줄로 뭉쳐 보입니다.
+    밑줄이 있어서 위아래로 차지하는 높이가 가장 큽니다.
 - 영문 08(점점 작게)과 'min'이라는 말은 "세금을 줄여 준다"는 약속으로 읽힐 수 있습니다.
   세무사 광고 규정에 걸리는지는 확인하지 않았습니다.
 - 작게 쓰면 그림의 세부가 뭉개집니다.
@@ -70,19 +98,23 @@
   - 영문: %(01)와 편지 봉투(03)는 글자 높이 12px에서도 보입니다. 종(02)과 모래시계(06)는 18px까지입니다.
     동전(04)·영수증(05)·연필(07)은 24px 아래에서 그냥 I나 i처럼 보이고, 08은 18px 아래에서 끝의 IN이 읽히지 않습니다.
 - 한글 01·04·06·08은 그림이 '민'이 아니라 '세'·'무'·'회'에 들어가 있어서 '민' 한 글자짜리 마크가 없습니다.
-- 글꼴은 한글 Pretendard Medium, 영문 Urbanist Medium입니다. 둘 다 SIL Open Font License 1.1로 상업적 사용이 가능합니다.
+- 글꼴은 글자 로고가 Pretendard Light·Regular와 Noto Serif KR Light·Regular, 한글 그림 글자가 Pretendard Medium,
+  영문이 Urbanist Medium입니다. 모두 SIL Open Font License 1.1로 상업적 사용이 가능합니다.
   로고 파일은 글자를 모두 윤곽선으로 바꿔 두어 글꼴을 설치하지 않아도 그대로 열립니다.
 
 ## 다시 만들기
 
-모양을 고치려면 `tools/logo/build_logos.py`(한글)나 `tools/logo/build_logos_en.py`(영문)의 숫자를 바꾼 뒤 다시 실행합니다.
+모양을 고치려면 `tools/logo/build_wordmarks.py`(글자 로고), `tools/logo/build_logos.py`(한글 그림 글자),
+`tools/logo/build_logos_en.py`(영문)의 숫자를 바꾼 뒤 다시 실행합니다.
+예를 들어 01의 획을 덜 올리려면 `tall_min`의 `up`, 02의 네모 크기는 `seal_min`의 `size`, 03의 줄 굵기·간격은 `ruled_min`의 `thick`·`between`입니다.
 
 ```bash
 pip install fonttools uharfbuzz skia-pathops
 tools/logo/fetch_fonts.sh                            # 글꼴 내려받기 (저장소에는 넣지 않음)
-python tools/logo/build_logos.py --png               # 한글. PNG까지 만들려면 Playwright가 설치된 node 필요
+python tools/logo/build_wordmarks.py --png           # 글자 로고. PNG까지 만들려면 Playwright가 설치된 node 필요
+python tools/logo/build_logos.py --png               # 한글 그림 글자
 python tools/logo/build_logos_en.py --png            # 영문
-python tools/logo/build_logos_en.py --png --white    # 어두운 바탕용 흰색 판(-white)도 함께 (한글도 같은 옵션)
+python tools/logo/build_logos_en.py --png --white    # 어두운 바탕용 흰색 판(-white)도 함께 (세 생성기 모두 같은 옵션)
 ```
 
 `overview.png`는 시안 보드를 캡처한 그림이라 위 명령으로는 다시 만들어지지 않습니다.
