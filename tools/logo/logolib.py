@@ -100,6 +100,15 @@ def rect(l, t, r, b):
     return poly([(l, t), (r, t), (r, b), (l, b)])
 
 
+def frame(l, t, r, b, side, top):
+    """네모 테두리. side = 좌우 벽 굵기, top = 위아래 벽 굵기."""
+    return minus(rect(l, t, r, b), rect(l + side, t + top, r - side, b - top))
+
+
+def ring(cx, cy, r_out, r_in):
+    return minus(circle(cx, cy, r_out), circle(cx, cy, r_in))
+
+
 def rrect(x, y, w, h, r):
     k = KAPPA * r
     p = Path()
@@ -116,14 +125,23 @@ def rrect(x, y, w, h, r):
     return p
 
 
-def stroke(pts, width):
-    """꺾은선을 굵기 있는 면으로(끝은 직각, 모서리는 뾰족하게)."""
+def stroke(pts, width, round_ends=False):
+    """꺾은선을 굵기 있는 면으로(끝은 직각, 모서리는 뾰족하게). round_ends=True면 양 끝만 둥글게."""
     p = Path()
     p.moveTo(*pts[0])
     for q in pts[1:]:
         p.lineTo(*q)
     p.stroke(width, LineCap.BUTT_CAP, LineJoin.MITER_JOIN, 10.0)
-    return clean(p)                                # 꺾이는 곳에서 겹친 면을 하나로(겹치면 구멍처럼 보인다)
+    out = clean(p)                                 # 꺾이는 곳에서 겹친 면을 하나로(겹치면 구멍처럼 보인다)
+    if round_ends:
+        out = union(out, circle(pts[0][0], pts[0][1], width / 2), circle(pts[-1][0], pts[-1][1], width / 2))
+    return out
+
+
+def arc_points(cx, cy, r, a0, a1, n=48):
+    """원호 위의 점들. 각도는 도 단위, 0 = 오른쪽, 90 = 아래(화면 기준)."""
+    return [(cx + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
+             cy + r * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
 
 
 def union(*paths):

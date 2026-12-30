@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p fonts
 base="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/packages/pretendard/dist/public/static"
-for f in Pretendard-Bold.otf Pretendard-ExtraBold.otf; do
+for f in Pretendard-Medium.otf; do
   [ -s "fonts/$f" ] || curl -fsSL -o "fonts/$f" "$base/$f"
   echo "ok fonts/$f"
 done

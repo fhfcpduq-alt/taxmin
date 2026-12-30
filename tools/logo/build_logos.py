@@ -1,243 +1,244 @@
-"""세무회계 민 로고 시안 생성기.
+"""세무회계 민 로고 시안 생성기 (검은 글자).
 
-참고한 기법: 단어에서 글자 '한 곳'만 바꿔 그 단어의 뜻을 보여 준다.
-색과 글꼴은 사무실 누리집(taxmin.kr)에서 이미 쓰는 것을 그대로 따른다.
+참고한 기법: 글자 '한 곳'을 그림으로 바꿔서, 글자만으로 뜻을 보여 준다.
+글자색은 검은색 한 가지만 쓴다.
 
-    01 체크 민      '민'의 ㅁ → 체크박스       신고 전에 한 번 더 확인
-    02 알림 민      '민'의 ㅣ → 느낌표         신고 전에 먼저 알려 드림
-    03 말풍선 민    '민'의 ㅁ → 말풍선         먼저 말해 주는 사무실
-    04 내림 민      '민'의 ㅣ → 아래 화살표    min = 가장 낮게
-    05 taxmin 체크  i의 점 → 체크              누리집 주소 그대로 쓰는 영문
-    06 TAX min      min → 아래첨자             최솟값 표기
+    01 편지 무      '무'의 ㅁ → 편지 봉투           먼저 알려 드립니다
+    02 체크 민      '민'의 ㄴ → 체크 표시           확인 끝
+    03 연필 민      '민'의 ㅣ → 줄을 긋는 연필      장부를 대신 써 드립니다
+    04 시계 회      '회'의 ㅎ → 시계                신고 기한 전에
+    05 영수증 민    '민'의 ㅁ → 영수증              증빙을 챙깁니다
+    06 사람 세      '세'의 ㅅ → 사람                세무는 사람이 직접
+    07 미소 민      '민'의 ㄴ → 웃는 입             끝나면 웃게
+    08 편지와 시계  01과 04를 함께(두 곳)            신고 전에 먼저 알려 드립니다
 
 사용법:
     pip install fonttools uharfbuzz skia-pathops
     ./fetch_fonts.sh
     python build_logos.py            # assets/logo-candidates/ 에 SVG 생성
     python build_logos.py --png      # PNG까지(Playwright가 설치된 node 필요)
+    python build_logos.py --white    # 어두운 바탕에 쓸 흰색 판(-white)도 같이 만든다
 
-글꼴은 Pretendard(SIL OFL 1.1). 결과 SVG는 모두 윤곽선이라 글꼴 없이 열린다.
+글꼴은 Pretendard Medium(SIL OFL 1.1). 결과 SVG는 모두 윤곽선이라 글꼴 없이 열린다.
 """
+import math
 import os
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from logolib import (bounds, circle, contours, font, minus, move, num, path_d, poly, rect, rrect,  # noqa: E402
-                     scale, stroke, text, union)
+from logolib import (arc_points, both, bounds, circle, contours, font, frame, minus, move, num, path_d,  # noqa: E402
+                     poly, rect, ring, rotate, scale, stroke, text, union)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'assets', 'logo-candidates'))
 
-# ---------------------------------------------------------------- 색 (taxmin.kr 에서 쓰는 값)
-INK = '#0E2139'      # 심볼의 남색
-BLACK = '#050608'    # 누리집 어두운 바탕(theme-color)
+BLACK = '#000000'
 WHITE = '#FFFFFF'
-BLUE = '#2554F0'     # 대표 파랑(--blue)
-MARK = '#3673F7'     # 심볼의 체크 파랑(--mc)
-SKY = '#9DB8FF'      # 어두운 바탕에서 '민'에 쓰는 하늘색(--sky)
-PALE = '#C2D3FF'     # 파랑 바탕 위 연한 파랑
 
-# 레이어 역할: word = 나머지 글자, rest = '민'(영문은 min)에서 안 바꾼 부분, spot = 바꾼 한 곳, bg = 아이콘 바탕
-# 이름이 곧 파일 접미사다('light'만 접미사 없음).
-THEMES = {
-    'light': dict(word=INK, rest=INK, spot=BLUE, ground=WHITE),         # 흰 바탕 · 한 곳만 파랑
-    'allblue': dict(word=INK, rest=BLUE, spot=BLUE, ground=WHITE),      # 흰 바탕 · '민' 전체 파랑
-    'dark': dict(word=WHITE, rest=WHITE, spot=MARK, ground=BLACK),      # 어두운 바탕 · 한 곳만 파랑
-    'dark-sky': dict(word=WHITE, rest=SKY, spot=SKY, ground=BLACK),     # 어두운 바탕 · '민' 전체 하늘색(지금 누리집 배색)
-    'onblue': dict(word=WHITE, rest=WHITE, spot=PALE, ground=BLUE),     # 파랑 바탕
-    'mono': dict(word=INK, rest=INK, spot=INK, ground=WHITE),           # 한 가지 색(도장·팩스·각인)
-    'white': dict(word=WHITE, rest=WHITE, spot=WHITE, ground=BLACK),    # 흰색 한 가지(사진 위)
-}
-ICON_THEMES = {
-    'navy': dict(bg=INK, rest=WHITE, spot=MARK),                        # 지금 심볼과 같은 남색 타일
-    'blue': dict(bg=BLUE, rest=WHITE, spot=PALE),
-}
+F = font('Pretendard-Medium.otf')
+NAME = '세무회계 민'
+ADV = 864.0        # 한 글자 폭(1em = 1000)
+TRACK = 20.0       # 자간
+SPACE = 260.0      # '계'와 '민' 사이
+VW, HW = 91.0, 75.0   # 세로획·가로획 굵기
 
-S = 1000.0                                   # 1em = 1000 단위로 그린다
-FX = font('Pretendard-ExtraBold.otf')
-FB = font('Pretendard-Bold.otf')
-
-
-# ---------------------------------------------------------------- '민' 한 곳 바꾸기
-def min_parts():
-    """'민'을 (ㅁ 바깥, ㅁ 구멍, ㅣ, ㄴ)으로 나눈다."""
-    cs = contours(text(FX, '민')[0])
-
-    def inside(a, b):
-        la, ta, ra, ba = bounds(a)
-        lb, tb, rb, bb = bounds(b)
-        return la > lb and ta > tb and ra < rb and ba < bb
-
-    holes = [c for c in cs if any(inside(c, o) for o in cs if o is not c)]
-    outer = [c for c in cs if not any(c is h for h in holes)]
-    mieum = [o for o in outer if any(inside(h, o) for h in holes)][0]
-    rest = [o for o in outer if o is not mieum]
-    tall = lambda q: (bounds(q)[3] - bounds(q)[1]) / (bounds(q)[2] - bounds(q)[0])  # noqa: E731
-    i_ = max(rest, key=tall)
-    nieun = [o for o in rest if o is not i_][0]
-    return mieum, holes[0], i_, nieun
+# Pretendard Medium 1.3.9에서 잰 획 자리 (왼쪽, 위, 오른쪽, 아래). 기준선 y = 0, 위쪽이 −.
+GLYPH_BOX = {'세': (21, -792, 785, 83), '무': (31, -745, 832, 82), '회': (37, -792, 756, 83),
+             '계': (27, -792, 784, 83), '민': (78, -791, 784, 57)}
+MIN_BOX = (78.0, -717.0, 494.0, -306.0)       # 민: ㅁ 바깥
+MIN_HOLE = (168.0, -642.0, 402.0, -380.0)     # 민: ㅁ 안쪽
+MIN_STEM = (665.0, -791.0, 757.0, -164.0)     # 민: ㅣ
+MIN_NV = (185.0, -224.0, 279.0, 56.0)         # 민: ㄴ의 세로획
+MIN_NB = (185.0, -19.0, 784.0, 56.0)          # 민: ㄴ의 가로획
+MU_BOX = (131.0, -745.0, 731.0, -401.0)       # 무: ㅁ 바깥
+MU_BAR = (31.0, -290.0, 832.0, -214.0)        # 무: ㅜ의 가로획
+MU_STEM = (383.0, -214.0, 474.0, 82.0)        # 무: ㅜ의 세로획
+HOE_TICK = (277.0, -790.0, 370.0, -687.0)     # 회: ㅎ의 꼭지
+HOE_BAR = (55.0, -687.0, 589.0, -613.0)       # 회: ㅎ의 가로획
+HOE_RING = (323.0, -569.0, 214.0)             # 회: ㅎ의 동그라미 (가운데 x, 맨 위 y, 반지름)
+HOE_O = (37.0, 616.0, 277.0, 369.0)           # 회: ㅗ (가로획 왼쪽·오른쪽, 기둥 왼쪽·오른쪽)
+HOE_STEM = (663.0, -791.0, 755.0, 83.0)       # 회: ㅣ
 
 
-def min_plain():
-    """바꾸기 전의 '민'."""
-    m, hole, i_, n = min_parts()
-    return [(union(minus(m, hole), i_, n), 'rest')]
+def glyph(ch):
+    return text(F, ch)[0]
 
 
-def min_check():
-    """01 ㅁ → 체크박스: 네모를 채우고 체크를 파낸다."""
-    m, hole, i_, n = min_parts()
-    l, t, r, b = bounds(m)
-    w, h = r - l, b - t
-    tick = stroke([(l + w * 0.22, t + h * 0.50), (l + w * 0.43, t + h * 0.71), (l + w * 0.79, t + h * 0.29)], w * 0.17)
-    return [(union(i_, n), 'rest'), (minus(m, tick), 'spot')]
+def check_font():
+    """치수를 잰 글꼴과 다른 파일이 들어오면 그림이 어긋나므로 바로 멈춘다."""
+    for ch, want in GLYPH_BOX.items():
+        got = bounds(glyph(ch))
+        if any(abs(a - b) > 2 for a, b in zip(got, want)):
+            raise SystemExit(f'글꼴이 다릅니다: {ch!r} 크기 {[round(v) for v in got]} (기대 {list(want)}). fetch_fonts.sh로 받은 Pretendard-Medium.otf를 쓰세요.')
 
 
-def min_notice(gap=0.42):
-    """02 ㅣ → 느낌표: 세로획 아래쪽을 끊어 점을 만든다. gap = 틈(획 굵기 대비)."""
-    m, hole, i_, n = min_parts()
-    il, it, ir, ib = bounds(i_)
-    w = ir - il
-    bang = union(rect(il, it, ir, ib - w - w * gap), rect(il, ib - w, ir, ib))
-    return [(union(minus(m, hole), n), 'rest'), (bang, 'spot')]
+# ---------------------------------------------------------------- '민'의 부품
+def mieum():
+    return minus(rect(*MIN_BOX), rect(*MIN_HOLE))
 
 
-def min_talk(tail=92.0):
-    """03 ㅁ → 말풍선: 네모를 채워 점 셋을 파내고, 오른쪽 아래에 꼬리를 단다. tail = 꼬리 길이."""
-    m, hole, i_, n = min_parts()
-    l, t, r, b = bounds(m)
-    w = r - l
-    box = union(m, poly([(l + w * 0.52, b - 10), (l + w * 0.86, b - 10), (l + w * 0.86, b + tail)]))
-    for k in (-1, 0, 1):
-        box = minus(box, circle((l + r) / 2 + k * w * 0.235, (t + b) / 2, w * 0.078))
-    return [(union(i_, n), 'rest'), (box, 'spot')]
+def stem(bottom=None):
+    l, t, r, b = MIN_STEM
+    return rect(l, t, r, b if bottom is None else bottom)
 
 
-def min_down(wing=0.5, head=1.05):
-    """04 ㅣ → 아래 화살표: 세로획 끝에 화살촉을 단다. wing = 촉이 양옆으로 나오는 양(획 굵기 대비)."""
-    m, hole, i_, n = min_parts()
-    il, it, ir, ib = bounds(i_)
-    w = ir - il
-    cx, hw = (il + ir) / 2, w / 2 + w * wing
-    hh = hw * head
-    arrow = union(rect(il, it, ir, ib - hh + 1), poly([(cx - hw, ib - hh), (cx + hw, ib - hh), (cx, ib)]))
-    return [(union(minus(m, hole), n), 'rest'), (arrow, 'spot')]
+def nieun(right=None):
+    l, t, r, b = MIN_NB
+    return union(rect(*MIN_NV), rect(l, t, r if right is None else right, b))
+
+
+# ---------------------------------------------------------------- 바꾼 글자 7가지: (윤곽선, 글자 폭)
+def mu_letter(grow=70.0, depth=0.60, flap=58.0):
+    """01 편지 무 — ㅁ을 아래로 조금 키워 봉투로 만들고, 안에 뚜껑 선(V)을 넣는다."""
+    l, t, r, b = MU_BOX
+    b += grow
+    il, it, ir, ib = l + VW, t + HW, r - VW, b - HW
+    lid = stroke([(il - flap * 0.3, it - flap * 0.2), ((l + r) / 2, it + (ib - it) * depth), (ir + flap * 0.3, it - flap * 0.2)], flap)
+    lid = both(lid, rect(l + 1, t + 1, r - 1, b - 1))
+    bl, bt, br, bb = MU_BAR
+    sl, st, sr, sb = MU_STEM
+    return union(frame(l, t, r, b, VW, HW), lid, rect(bl, bt + grow, br, bb + grow), rect(sl, st + grow, sr, sb)), ADV
+
+
+def min_check(angle=34.0, short=236.0, long=610.0, weight=84.0, stem_bottom=-330.0, vx=396.0, vy=0.0):
+    """02 체크 민 — ㄴ을 angle만큼 돌려 체크 표시로. 긴 획이 지나갈 자리를 내주려고 ㅣ를 짧게 한다."""
+    a = math.radians(angle)
+    tip = (vx + long * math.cos(a), vy - long * math.sin(a))
+    start = (vx - short * math.sin(a), vy - short * math.cos(a))
+    return union(mieum(), stem(stem_bottom), stroke([start, (vx, vy), tip], weight)), ADV
+
+
+def min_pencil(tilt=14.0, shoulder=-150.0):
+    """03 연필 민 — ㅣ를 연필로 바꿔 기울이고, 연필 끝이 ㄴ의 가로줄 끝에 닿게 한다(줄을 긋는 중)."""
+    l, t, r, _ = MIN_STEM
+    cx, tip_y = (l + r) / 2, MIN_NB[1]
+    body = union(rect(l, t, r, shoulder), poly([(l, shoulder), (r, shoulder), (cx, tip_y)]))
+    body = minus(body, rect(l - 5, t + 62, r + 5, t + 78))        # 지우개와 쇠테 사이
+    body = minus(body, rect(l - 5, t + 100, r + 5, t + 112))      # 쇠테와 몸통 사이
+    return union(mieum(), rotate(body, tilt, cx, tip_y), nieun(right=cx + 14)), ADV
+
+
+def hoe_clock(hands=(0.0, 120.0), wall=80.0, hand=38.0):
+    """04 시계 회 — ㅎ의 동그라미를 정원으로 키워 시곗바늘을 넣는다. 꼭지와 가로획은 그대로라 초시계처럼 보인다."""
+    cx, top, radius = HOE_RING
+    cy = top + radius
+    face = circle(cx, cy, hand * 0.6)
+    for deg, length in zip(hands, ((radius - wall) * 0.80, (radius - wall) * 0.58)):
+        a = math.radians(deg - 90)
+        face = union(face, stroke([(cx, cy), (cx + length * math.cos(a), cy + length * math.sin(a))], hand, round_ends=True))
+    bottom = cy + radius
+    ol, o_r, pl, pr = HOE_O
+    return union(rect(*HOE_TICK), rect(*HOE_BAR), ring(cx, cy, radius, radius - wall), face,
+                 rect(pl, bottom - 12, pr, bottom + 34), rect(ol, bottom + 34, o_r, bottom + 34 + HW), rect(*HOE_STEM)), ADV
+
+
+def min_receipt(bottom=-262.0, teeth=4, depth=44.0, floor=56.0):
+    """05 영수증 민 — ㅁ의 아랫변을 톱니로 자르고, 안에 글줄 두 개를 넣는다."""
+    l, t, r, _ = MIN_BOX
+    step = (r - l) / teeth
+    pts = [(l, t), (r, t), (r, bottom - depth)]
+    for k in range(teeth):
+        x = r - step * k
+        pts += [(x - step / 2, bottom), (x - step, bottom - depth)]
+    paper = minus(poly(pts), rect(l + VW, t + HW, r - VW, bottom - depth - floor))
+    il, ir = l + VW, r - VW
+    lines = union(rect(il + 44, t + HW + 50, ir - 44, t + HW + 90), rect(il + 44, t + HW + 128, ir - 100, t + HW + 168))
+    return union(paper, lines, stem(), nieun()), ADV
+
+
+def se_person(head=52.0, neck=26.0, cut=-640.0):
+    """06 사람 세 — ㅅ의 꼭대기를 조금 잘라 내고 그 위에 머리(동그라미)를 얹는다."""
+    parts = [(bounds(c), c) for c in contours(glyph('세'))]
+    siot = [c for box, c in parts if box[0] < 100][0]
+    rest = union(*[c for box, c in parts if box[0] >= 100])
+    sl, st, sr, sb = bounds(siot)
+    body = minus(siot, rect(sl - 10, st - 10, sr + 10, cut))
+    cx = 253.0                                                    # ㅅ 꼭대기 기둥의 가운데
+    return union(body, circle(cx, cut - neck - head, head), rest), ADV
+
+
+def min_smile(radius=340.0, cy=-300.0, weight=80.0, stem_bottom=-300.0):
+    """07 미소 민 — ㄴ을 웃는 입 모양 호로 바꾼다. ㅁ과 ㅣ가 두 눈이 된다."""
+    cx = ((MIN_BOX[0] + MIN_BOX[2]) / 2 + (MIN_STEM[0] + MIN_STEM[2]) / 2) / 2      # 두 눈의 한가운데
+    return union(mieum(), stem(stem_bottom), stroke(arc_points(cx, cy, radius, 150.0, 30.0), weight, round_ends=True)), ADV
+
+
+# (번호, 폴더·파일 이름, 시안 이름, 바꾼 곳, 담은 뜻, {바꾼 글자: 만드는 함수})
+CANDIDATES = [
+    ('01', 'letter-mu', '편지 무', '‘무’의 ㅁ → 편지 봉투', '먼저 알려 드립니다', {'무': mu_letter}),
+    ('02', 'check-min', '체크 민', '‘민’의 ㄴ → 체크 표시', '확인 끝', {'민': min_check}),
+    ('03', 'pencil-min', '연필 민', '‘민’의 ㅣ → 줄을 긋는 연필', '장부를 대신 써 드립니다', {'민': min_pencil}),
+    ('04', 'clock-hoe', '시계 회', '‘회’의 ㅎ → 시계', '신고 기한 전에', {'회': hoe_clock}),
+    ('05', 'receipt-min', '영수증 민', '‘민’의 ㅁ → 영수증', '증빙을 챙깁니다', {'민': min_receipt}),
+    ('06', 'person-se', '사람 세', '‘세’의 ㅅ → 사람', '세무는 사람이 직접', {'세': se_person}),
+    ('07', 'smile-min', '미소 민', '‘민’의 ㄴ → 웃는 입', '끝나면 웃게', {'민': min_smile}),
+    ('08', 'letter-clock', '편지와 시계', '‘무’의 ㅁ → 편지 봉투, ‘회’의 ㅎ → 시계', '신고 전에 먼저 알려 드립니다',
+     {'무': mu_letter, '회': hoe_clock}),
+]
 
 
 # ---------------------------------------------------------------- 배치
-def place(layers, dx, dy=0.0):
-    return [(move(p, dx, dy), role) for p, role in layers]
+def wordmark(swaps=None):
+    """'세무회계 민' 한 줄. swaps = {글자: 만드는 함수}에 있는 글자만 바꾼다(없으면 원래 글자)."""
+    out, x = [], 0.0
+    for ch in NAME:
+        if ch == ' ':
+            x += SPACE
+            continue
+        shape, adv = swaps[ch]() if swaps and ch in swaps else (glyph(ch), ADV)
+        out.append(move(shape, x, 0))
+        x += adv + TRACK
+    return union(*out)
 
 
-def line(min_layers, space=0.24):
-    """한 줄형: '세무회계 민'을 같은 크기로. 지금 누리집에서 이름을 쓰는 방식과 같다."""
-    pre, _ = text(FX, '세무회계')
-    off = bounds(pre)[2] + S * space - bounds(text(FX, '민')[0])[0]
-    return [(pre, 'word')] + place(min_layers, off)
+def icon(mark, tile=1000.0, room=0.56):
+    """프로필 사진용 정사각형: 흰 바탕 한가운데에 '민' 한 글자. room = 바탕 한 변 대비 글자가 차지하는 최대 비율."""
+    l, t, r, b = bounds(mark)
+    k = tile * room / max(r - l, b - t)
+    return move(scale(mark, k), tile / 2 - (l + r) / 2 * k, tile / 2 - (t + b) / 2 * k)
 
 
-def big(min_layers, size=0.6, gap=96.0):
-    """민 강조형: '세무회계'를 작게, '민'을 크게."""
-    pre, _ = text(FB, '세무회계', S * size)
-    g = text(FX, '민')[0]
-    off = bounds(pre)[2] + gap - bounds(g)[0]
-    pre = move(pre, 0, (bounds(g)[1] + bounds(g)[3]) / 2 - (bounds(pre)[1] + bounds(pre)[3]) / 2)   # 세로 가운데 맞춤
-    return [(pre, 'word')] + place(min_layers, off)
+def to_svg(shape, fill, title, height=240.0, pad_ratio=0.1, tile=None):
+    """윤곽선 → SVG 문자열. tile이 있으면 그 크기의 흰 정사각형 바탕을 깔고, 없으면 배경은 투명."""
+    if tile:
+        vb, back = (0.0, 0.0, tile, tile), f'<rect width="{num(tile)}" height="{num(tile)}" fill="{WHITE}"/>'
+    else:
+        l, t, r, b = bounds(shape)
+        pad = (b - t) * pad_ratio
+        vb, back = (l - pad, t - pad, (r - l) + 2 * pad, (b - t) + 2 * pad), ''
+    return '\n'.join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{" ".join(num(v) for v in vb)}" '
+        f'width="{num(height * vb[2] / vb[3])}" height="{num(height)}" role="img" aria-label="{title}">',
+        f'<title>{title}</title>',
+        f'{back}<path fill="{fill}" fill-rule="evenodd" d="{path_d(shape)}"/>',
+        '</svg>'])
 
 
-def fit(layers, cx, cy, h):
-    l, t, r, b = bounds(union(*[p for p, _ in layers]))
-    k = h / (b - t)
-    return [(move(scale(p, k), cx - (l + r) / 2 * k, cy - (t + b) / 2 * k), role) for p, role in layers]
-
-
-def icon(min_layers, d=1000.0):
-    """프로필·앱 아이콘: 둥근 사각형 + 바꾼 '민'."""
-    return [(rrect(0, 0, d, d, d * 0.22), 'bg')] + fit(min_layers, d / 2, d / 2, d * 0.56)
-
-
-# ---------------------------------------------------------------- 영문
-def taxmin_check(weight=0.8, lift=0.06):
-    """05 taxmin: i의 점 → 체크. weight = 체크 굵기, lift = 원래 점보다 더 띄우는 양(둘 다 i 줄기 굵기 대비)."""
-    cs = contours(text(FX, 'taxmin')[0])
-    dot = min(cs, key=lambda q: bounds(q)[3])                  # 가장 위에서 끝나는 조각 = i의 점
-    dl, dt, dr, db = bounds(dot)
-    cx = (dl + dr) / 2
-    mid = lambda q: (bounds(q)[0] + bounds(q)[2]) / 2          # noqa: E731
-    stem = [q for q in cs if q is not dot and abs(mid(q) - cx) < 20][0]
-    sw = bounds(stem)[2] - bounds(stem)[0]
-    split = text(FX, 'tax')[1] - 30                            # 이 x부터 'min'
-    tax = union(*[q for q in cs if q is not dot and mid(q) < split])
-    mn = union(*[q for q in cs if q is not dot and mid(q) >= split])
-    tick = stroke([(-0.80 * sw, -0.72 * sw), (0, 0), (1.45 * sw, -1.62 * sw)], weight * sw)
-    low = max((pt for _, pts in tick.segments for pt in pts), key=lambda p: p[1])   # 체크의 맨 아래 꼭짓점
-    tick = move(tick, cx - 0.1 * sw - low[0], db - lift * sw - bounds(tick)[3])     # 꼭짓점을 줄기 바로 위, 점이 있던 높이에
-    return [(tax, 'word'), (mn, 'rest'), (tick, 'spot')]
-
-
-def tax_min(size=0.56, drop=0.19):
-    """06 TAX min: min을 작게 줄여 아래첨자 자리로 내린다(수학의 최솟값 표기)."""
-    tax, _ = text(FX, 'TAX')
-    mn, _ = text(FX, 'min', S * size)
-    return [(tax, 'word'), (move(mn, bounds(tax)[2] + 14 - bounds(mn)[0], S * drop), 'spot')]
-
-
-# ---------------------------------------------------------------- 내보내기
-def to_svg(layers, colors, height=240.0, pad_ratio=0.1, title=''):
-    """레이어 → SVG 문자열(배경 투명). pad_ratio: 로고 높이 대비 바깥 여백."""
-    l, t, r, b = bounds(union(*[p for p, _ in layers]))
-    pad = (b - t) * pad_ratio
-    vb = (l - pad, t - pad, (r - l) + 2 * pad, (b - t) + 2 * pad)
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{" ".join(num(v) for v in vb)}" '
-           f'width="{num(height * vb[2] / vb[3])}" height="{num(height)}" role="img" aria-label="{title}">',
-           f'<title>{title}</title>']
-    out += [f'<path fill="{colors[role]}" fill-rule="evenodd" d="{path_d(p)}"/>' for p, role in layers]
-    out.append('</svg>')
-    return '\n'.join(out)
-
-
-# (번호, 폴더·파일 이름, 시안 이름, 바꾼 곳, 만드는 함수)
-HANGUL = [
-    ('01', 'check-min', '체크 민', '‘민’의 ㅁ을 체크박스로', min_check),
-    ('02', 'notice-min', '알림 민', '‘민’의 ㅣ를 느낌표로', min_notice),
-    ('03', 'talk-min', '말풍선 민', '‘민’의 ㅁ을 말풍선으로', min_talk),
-    ('04', 'down-min', '내림 민', '‘민’의 ㅣ를 아래 화살표로', min_down),
-]
-LATIN = [
-    ('05', 'taxmin-check', 'taxmin 체크', 'i의 점을 체크로', taxmin_check, tuple(THEMES)),
-    ('06', 'tax-min', 'TAX min', 'min을 아래첨자로', tax_min, ('light', 'dark', 'dark-sky', 'onblue', 'mono', 'white')),
-]
-
-
-def catalog():
-    """(폴더, 파일 이름, 레이어, 색, 제목, PNG 가로 픽셀, 바깥 여백 비율) 목록."""
+def catalog(white=False):
+    """(폴더, 파일 이름, SVG 문자열, PNG 가로 픽셀) 목록."""
     jobs = []
-
-    def sfx(theme, base='light'):
-        return '' if theme == base else f'-{theme}'
-
-    for no, slug, name, _, fn in HANGUL:
+    for no, slug, name, _, _, swaps in CANDIDATES:
         folder, title = f'{no}-{slug}', f'세무회계 민 ({name})'
-        for theme in THEMES:
-            jobs.append((folder, f'{slug}-logo{sfx(theme)}', line(fn()), THEMES[theme], title, 2400, 0.1))
-        for theme in ('light', 'dark'):
-            jobs.append((folder, f'{slug}-logo-big{sfx(theme)}', big(fn()), THEMES[theme], title, 2400, 0.1))
-        for theme in ICON_THEMES:
-            jobs.append((folder, f'{slug}-icon{sfx(theme, "navy")}', icon(fn()), ICON_THEMES[theme], f'{title} 아이콘', 1024, 0.0))
-    for no, slug, name, _, fn, themes in LATIN:
-        for theme in themes:
-            jobs.append((f'{no}-{slug}', f'{slug}-logo{sfx(theme)}', fn(), THEMES[theme], name, 2400, 0.1))
+        logo = wordmark(swaps)
+        jobs.append((folder, f'{slug}-logo', to_svg(logo, BLACK, title), 2400))
+        if white:
+            jobs.append((folder, f'{slug}-logo-white', to_svg(logo, WHITE, title), 2400))
+        if list(swaps) == ['민']:                                   # '민' 한 곳만 바꾼 시안에만 한 글자 마크가 있다
+            mark = swaps['민']()[0]
+            jobs.append((folder, f'{slug}-mark', to_svg(mark, BLACK, f'{title} 마크'), 1024))
+            jobs.append((folder, f'{slug}-icon', to_svg(icon(mark), BLACK, f'{title} 아이콘', height=512.0, tile=1000.0), 1024))
     return jobs
 
 
-def build(png=False):
+def build(png=False, white=False):
+    check_font()
     renders = []
-    for folder, name, layers, colors, title, png_w, pad in catalog():
+    for folder, name, svg, png_w in catalog(white):
         os.makedirs(os.path.join(OUT, folder, 'png'), exist_ok=True)
         svg_path = os.path.join(OUT, folder, f'{name}.svg')
         with open(svg_path, 'w', encoding='utf-8') as fh:
-            fh.write(to_svg(layers, colors, height=512.0 if layers[0][1] == 'bg' else 240.0, pad_ratio=pad, title=title) + '\n')
+            fh.write(svg + '\n')
         renders += [svg_path, os.path.join(OUT, folder, 'png', f'{name}.png'), str(png_w)]
         print('svg', os.path.relpath(svg_path, OUT))
     if png:
@@ -246,4 +247,4 @@ def build(png=False):
 
 
 if __name__ == '__main__':
-    build(png='--png' in sys.argv)
+    build(png='--png' in sys.argv, white='--white' in sys.argv)
