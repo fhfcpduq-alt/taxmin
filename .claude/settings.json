@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "mcp__Notion__*",
+      "mcp__Canva__*",
+      "mcp__Higgsfield__*"
+    ],
+    "ask": [
+      "mcp__Notion__notion-delete-pages",
+      "mcp__Notion__notion-delete-databases",
+      "mcp__Notion__notion-calendar-cancel-events",
+      "mcp__Canva__publish-brand-template",
+      "mcp__Higgsfield__delete_project",
+      "mcp__Higgsfield__delete_folder",
+      "mcp__Higgsfield__elements_delete",
+      "mcp__Higgsfield__publish_project",
+      "mcp__Higgsfield__publish_website",
+      "mcp__Higgsfield__publish_playable_game",
+      "mcp__Higgsfield__share_project",
+      "mcp__Higgsfield__tiktok_prepare_publish",
+      "mcp__Higgsfield__meta_ads_write",
+      "mcp__Higgsfield__gpu_rent",
+      "mcp__Higgsfield__gpu_job_start"
+    ]
+  }
+}
